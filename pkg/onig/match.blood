@@ -22,109 +22,14 @@ priv const MAX_BACKTRACKS: u64 = 10_000_000
 /// Calls of groups (`\g<name>`) allowed per attempt.
 priv const MAX_CALLS: u64 = 1_000_000
 
-/// Where a search runs.
-@derive(Copy)
-priv struct Subject { start: u64, allow_a: bool, allow_g: bool }
-
-@overflow(wrap)
-@inline
-priv fn char_len(b: u8) -> u64 { if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 } }
-
-/// Start of the character that ends just before `pos`. `pos` must not be 0.
-@overflow(wrap)
-@inline
-priv fn char_before(line: [u8], pos: u64) -> u64 {
-    let p = pos - 1
-    while p > 0 && line[p] & 0xC0 == 0x80 { p -= 1 }
-    p
-}
-
-/// Length of the character at `pos` if it is in the set, else 0.
-@overflow(wrap)
-@inline
-priv fn step(sets: Sets, line: [u8], set: u32, pos: u64) -> u64 {
-    if pos >= line.len() { return 0 }
-    let b = line[pos]
-    if b < 0x80 { return if has_ascii(sets.all[set.to_u64()], b) { 1 } else { 0 } }
-    let s = scalar_at(line, pos)
-    if has_wide(sets, set, s.0) { s.1 } else { 0 }
-}
-
-/// The row of the next byte in byte tables: ASCII, any other byte, or the edge of the text.
-@inline
-priv fn row_at(line: [u8], pos: u64) -> u64 { if pos < line.len() { row_of(line[pos]) } else { AT_EDGE } }
-
-@overflow(wrap)
-@inline
-priv fn allows(guards: [u64], id: u16, row: u64) -> bool { (guards[id.to_u64() * GUARD_WORDS + (row >> 6)] >> (row & 63)) & 1 == 1 }
-
 /// Where to go after a look: to its target if it held and has one; past it otherwise.
+@overflow(wrap)
 @inline
 priv fn after_look(pc: u32, to: u32, mut ok: bool) -> u32 {
     if to == NONE { return pc + 1 }
     if ok { return to }
     ok = true
     pc + 1
-}
-
-/// Whether `text[off..off + n]` is what `line` has at `pos`.
-@overflow(wrap)
-@inline
-priv fn text_at(text: [u8], off: u64, n: u64, line: [u8], pos: u64) -> bool {
-    if pos + n > line.len() { return false }
-    for i in 0..n {
-        if line[pos + i] != text[off + i] { return false }
-    }
-    true
-}
-
-priv const NOT_THERE: u64 = std.u64.MAX
-
-/// Where lowercase `text[off..off + n]` ends if `line` has it at `pos` in any case; else `NOT_THERE`.
-@overflow(wrap)
-priv fn folded_at(text: [u8], off: u64, n: u64, line: [u8], pos: u64) -> u64 {
-    let at = pos
-    for i in 0..n {
-        if at >= line.len() { return NOT_THERE }
-        let want = text[off + i]
-        let b = line[at]
-        if b == want || ((b | 32) == want && want >= 'a' && want <= 'z') {
-            at += 1
-        } else if want == 's' && b == 0xC5 && at + 1 < line.len() && line[at + 1] == 0xBF {
-            at += 2 // long s
-        } else if want == 'k' && b == 0xE2 && at + 2 < line.len() && line[at + 1] == 0x84 && line[at + 2] == 0xAA {
-            at += 3 // the Kelvin sign
-        } else {
-            return NOT_THERE
-        }
-    }
-    at
-}
-
-priv fn word_at(line: [u8], pos: u64) -> bool {
-    if pos >= line.len() { return false }
-    let b = line[pos]
-    if b < 0x80 { return (b >= '0' && b <= '9') || b == '_' || ((b | 32) >= 'a' && (b | 32) <= 'z') }
-    in_table(Table.Word, scalar_at(line, pos).0)
-}
-
-priv fn word_edge(line: [u8], pos: u64) -> bool {
-    let before = pos > 0 && word_at(line, char_before(line, pos))
-    before != word_at(line, pos)
-}
-
-priv fn holds(place: Place, line: [u8], pos: u64, sub: Subject) -> bool {
-    match place {
-        // Not after a final newline: Oniguruma sees no empty last line there.
-        Place.LineStart => pos == 0 || (pos < line.len() && line[pos - 1] == '\n')
-        Place.LineEnd => pos == line.len() || line[pos] == '\n'
-        Place.WordEdge => word_edge(line, pos)
-        Place.NotWordEdge => !word_edge(line, pos)
-        Place.TextStart => sub.allow_a && pos == 0
-        Place.SearchStart => sub.allow_g && pos == sub.start
-        Place.TextEnd => pos == line.len()
-        Place.TextEndNewline => pos == line.len() || (pos + 1 == line.len() && line[pos] == '\n')
-    }
 }
 
 @overflow(wrap)

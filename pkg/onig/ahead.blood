@@ -8,9 +8,9 @@ priv fn next_from(c: Code, sets: Sets, known: Vec<First>, from: u64, pc: u64) ->
         Inst.Fail => first_none(false)
         Inst.Text { off, len: _ } => first_byte(c.text[off.to_u64()])
         Inst.TextFold { off, len: _ } => {
-            let c = c.text[off.to_u64()]
-            let f = first_byte(c)
-            First { hi: f.hi | f.hi >> 32, wide: c == 's' || c == 'k', ..f }
+            let letter = c.text[off.to_u64()]
+            let f = first_byte(letter)
+            First { hi: f.hi | f.hi >> 32, wide: letter == 's' || letter == 'k', ..f }
         }
         Inst.One { set } => first_set(sets.all[set.to_u64()])
         Inst.Run { set, min, max: _, mode: _, then: _ } => {
