@@ -1,0 +1,89 @@
+/// Looks one byte ahead of every branch and repeat, so that most of them never need to backtrack.
+namespace onig
+
+/// What can come next from `pc`, given the same for every other instruction in `known` (indexed from `from`).
+priv fn next_from(c: Code, sets: Sets, known: Vec<First>, from: u64, pc: u64) -> First {
+    let after = if pc + 1 - from < known.len() { known[pc + 1 - from] } else { first_all() }
+    match c.insts[pc] {
+        Inst.Fail => first_none(false)
+        Inst.Text { off, len: _ } => first_byte(c.text[off.to_u64()])
+        Inst.One { set } => first_set(sets.all[set.to_u64()])
+        Inst.Run { set, min, max: _, mode: _, then: _ } => {
+            let own = first_set(sets.all[set.to_u64()])
+            if min > 0 { own } else { first_join(own, after, false) }
+        }
+        Inst.Split { next, other, a: _, b: _ } => first_join(known[next.to_u64() - from], known[other.to_u64() - from], false)
+        Inst.Jump { to } => known[to.to_u64() - from]
+        Inst.Switch { table } => {
+            let f = first_none(false)
+            for k in table.to_u64()..(table.to_u64() + SWITCH_SIZE) { f = first_join(f, known[c.tables[k].to_u64() - from], false) }
+            f
+        }
+        Inst.Save { slot: _ } => after
+        Inst.Progress { slot: _, exit } => first_join(after, known[exit.to_u64() - from], false)
+        Inst.Mark { after: end } => if end == NONE { after } else { known[end.to_u64() - from] }
+        Inst.NegMark { other } => known[other.to_u64() - from]
+        // An atomic group takes its first way through even if what follows then fails, so nothing inside may look past it.
+        Inst.AtomicDone => first_all()
+        Inst.BehindSet { set: _, neg: _ } => after
+        Inst.BehindText { off: _, len: _, neg: _ } => after
+        Inst.AheadSet { set, neg } => {
+            let s = sets.all[set.to_u64()]
+            if neg { First { lo: after.lo & ~s.lo, hi: after.hi & ~s.hi, ..after } } else { first_set(s) }
+        }
+        Inst.AheadText { off, len: _, neg } => if neg { after } else { first_byte(c.text[off.to_u64()]) }
+        Inst.At { place } => {
+            let f = first_place(place)
+            if f.open { after } else { f }
+        }
+        _ => first_all()
+    }
+}
+
+/// The id of a guard, shared between equal ones. When the ids run out, the guard that rules nothing out.
+priv fn guard_id(mut c: Code, f: First) -> u16 {
+    if c.guard_ids.get_view(f) is .Some(id) { return id }
+    if c.guards.len() >= 65_000 { return ANY_NEXT }
+    let id = c.guards.len().to_u16()
+    c.guards.push(f)
+    c.guard_ids.insert(f, id)
+    id
+}
+
+/// Fill in the guards of the code from `from` to the end.
+priv fn look_ahead(mut c: Code, sets: Sets, from: u64) {
+    let n = c.insts.len() - from
+    let known = Vec.filled<First>(n, first_none(false))
+    // Loops jump backwards, so repeat until nothing grows. Every round only adds bytes, and two or three are enough.
+    let changed = true
+    while changed {
+        changed = false
+        for back in 0..n {
+            let k = n - 1 - back
+            let f = next_from(c, sets, known, from, from + k)
+            if f != known[k] {
+                known[k] = f
+                changed = true
+            }
+        }
+    }
+    for k in 0..n {
+        match c.insts[from + k] {
+            Inst.Split { next, other, a: _, b: _ } => {
+                let a = guard_id(mut c, known[next.to_u64() - from])
+                let b = guard_id(mut c, known[other.to_u64() - from])
+                c.insts[from + k] = Inst.Split { next, other, a, b }
+            }
+            Inst.Run { set, min, max, mode, then: _ } => {
+                let follow = known[k + 1]
+                let own = first_set(sets.all[set.to_u64()])
+                let apart = own.lo & follow.lo == 0 && own.hi & follow.hi == 0 && !(own.wide && follow.wide)
+                // If nothing in the run can start what follows, a shorter run can never help.
+                let now = if mode == GREEDY && apart { POSSESSIVE } else { mode }
+                let then = guard_id(mut c, follow)
+                c.insts[from + k] = Inst.Run { set, min, max, mode: now, then }
+            }
+            _ => {}
+        }
+    }
+}

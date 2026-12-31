@@ -1,0 +1,110 @@
+/// Which bytes may stand just before a match, so that a scanner can rule patterns out without trying them.
+namespace onig
+
+/// Same as `First`, but `end` stands for the start of the text.
+priv fn first_meet(x: First, y: First) -> First {
+    First { lo: x.lo & y.lo, hi: x.hi & y.hi, wide: x.wide && y.wide, end: x.end && y.end, open: false }
+}
+
+/// What may stand before a match of node `id`.
+priv fn before_of(t: Ast, sets: Sets, id: u32) -> First {
+    match t.nodes[id.to_u64()] {
+        Node.Cat { off, len } => {
+            let f = first_all()
+            let end = (off + len).to_u64()
+            for i in off.to_u64()..end {
+                f = first_meet(f, if t.nodes[t.kids[i].to_u64()] is .At { place } && place == Place.WordEdge {
+                    before_edge(first_of_rest(t, sets, i + 1, end))
+                } else {
+                    before_of(t, sets, t.kids[i])
+                })
+                if width(t, t.kids[i]).max > 0 { break }
+            }
+            f
+        }
+        Node.Alt { off, len } => {
+            let f = first_none(false)
+            for i in off.to_u64()..(off + len).to_u64() { f = first_join(f, before_of(t, sets, t.kids[i]), false) }
+            f
+        }
+        Node.Rep { kid, min, max: _, mode: _ } => if min > 0 { before_of(t, sets, kid) } else { first_all() }
+        Node.Group { n: _, kid } => before_of(t, sets, kid)
+        Node.Atomic { kid } => before_of(t, sets, kid)
+        Node.Look { kid, behind, neg } => {
+            if !behind { return if neg { first_all() } else { before_of(t, sets, kid) } }
+            if !neg { return last_of(t, sets, kid) }
+            let no = one_char_arms(t, sets, kid)
+            First { lo: ~no.lo, hi: ~no.hi, wide: !no.wide, end: true, open: false }
+        }
+        Node.At { place } => {
+            match place {
+                Place.LineStart => First { lo: NEWLINE_BIT, hi: 0, wide: false, end: true, open: false }
+                Place.TextStart => First { lo: 0, hi: 0, wide: false, end: true, open: false }
+                _ => first_all()
+            }
+        }
+        _ => first_all()
+    }
+}
+
+/// First bytes of the kids `from..to` in a row.
+priv fn first_of_rest(t: Ast, sets: Sets, from: u64, to: u64) -> First {
+    let f = first_none(true)
+    for i in from..to {
+        let k = first_of(t, sets, t.kids[i])
+        f = first_join(f, k, k.open)
+        if !k.open { return f }
+    }
+    first_all()
+}
+
+/// What may stand before a word edge that is followed by `next`.
+priv fn before_edge(next: First) -> First {
+    if next.wide { return first_all() }
+    let word = ascii_of(Table.Word)
+    let some_word = next.lo & word.lo != 0 || next.hi & word.hi != 0
+    let some_other = next.end || next.lo & ~word.lo != 0 || next.hi & ~word.hi != 0
+    if some_word && some_other { return first_all() }
+    if some_word { return First { lo: ~word.lo, hi: ~word.hi, wide: true, end: true, open: false } }
+    First { lo: word.lo, hi: word.hi, wide: true, end: false, open: false }
+}
+
+/// Last bytes of a lookbehind's body.
+priv fn last_of(t: Ast, sets: Sets, id: u32) -> First {
+    match t.nodes[id.to_u64()] {
+        Node.One { set } => first_set(sets.all[set.to_u64()])
+        Node.Lit { off, len } => first_byte(t.text[(off + len - 1).to_u64()])
+        Node.Group { n: _, kid } => last_of(t, sets, kid)
+        Node.Atomic { kid } => last_of(t, sets, kid)
+        Node.Rep { kid, min, max: _, mode: _ } => if min > 0 { last_of(t, sets, kid) } else { first_all() }
+        Node.Cat { off, len } => {
+            let last = t.kids[(off + len - 1).to_u64()]
+            if width(t, last).min > 0 { last_of(t, sets, last) } else { first_all() }
+        }
+        Node.Alt { off, len } => {
+            let f = first_none(false)
+            for i in off.to_u64()..(off + len).to_u64() { f = first_join(f, last_of(t, sets, t.kids[i]), false) }
+            f
+        }
+        Node.At { place } => if place == Place.LineStart { First { lo: NEWLINE_BIT, hi: 0, wide: false, end: true, open: false } } else { first_all() }
+        _ => first_all()
+    }
+}
+
+/// Characters that match a negative lookbehind's body on their own.
+priv fn one_char_arms(t: Ast, sets: Sets, id: u32) -> First {
+    match t.nodes[id.to_u64()] {
+        Node.One { set } => {
+            let s = sets.all[set.to_u64()]
+            First { lo: s.lo, hi: s.hi, wide: s.wide == WIDE_ALL, end: false, open: false }
+        }
+        Node.Lit { off, len } => if len == 1 { first_byte(t.text[off.to_u64()]) } else { first_none(false) }
+        Node.Group { n: _, kid } => one_char_arms(t, sets, kid)
+        Node.Alt { off, len } => {
+            let f = first_none(false)
+            for i in off.to_u64()..(off + len).to_u64() { f = first_join(f, one_char_arms(t, sets, t.kids[i]), false) }
+            f
+        }
+        _ => first_none(false)
+    }
+}

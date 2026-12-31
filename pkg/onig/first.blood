@@ -1,41 +1,55 @@
-/// What a match can start with, so that most positions are skipped without running the matcher.
+/// Which bytes can come next: at the start of a pattern, and at every branch inside it.
 namespace onig
 
-/// Bytes a match can start with. `end`: it can start at the end of the text. `open`: it can go on without having
-/// looked at the next byte, so whatever follows matters too.
-@derive(Copy)
-priv struct First { a: u64, b: u64, c: u64, d: u64, end: bool, open: bool }
+/// A set of next bytes. `wide` stands for every byte from 0x80, `end` for the end of the text.
+/// `open`: nothing was required yet, so whatever follows matters too.
+@derive(Copy, Eq, Hash)
+priv struct First { lo: u64, hi: u64, wide: bool, end: bool, open: bool }
 
-/// Bytes 0xC0 and up, which start every character above U+007F.
-priv const LEADS: u64 = ~0u64
+priv fn first_none(open: bool) -> First { First { lo: 0, hi: 0, wide: false, end: false, open } }
 
-priv fn first_none(open: bool) -> First { First { a: 0, b: 0, c: 0, d: 0, end: false, open } }
-
-/// Any character or the end. Bytes 0x80 to 0xBF never start one.
-priv fn first_all() -> First { First { a: ~0u64, b: ~0u64, c: 0, d: LEADS, end: true, open: false } }
+priv fn first_all() -> First { First { lo: ~0u64, hi: ~0u64, wide: true, end: true, open: false } }
 
 priv fn first_join(x: First, y: First, open: bool) -> First {
-    First { a: x.a | y.a, b: x.b | y.b, c: x.c | y.c, d: x.d | y.d, end: x.end || y.end, open }
+    First { lo: x.lo | y.lo, hi: x.hi | y.hi, wide: x.wide || y.wide, end: x.end || y.end, open }
 }
 
 @inline
 priv fn first_has(f: First, byte: u8) -> bool {
-    if byte < 64 { (f.a >> byte) & 1 == 1 } else if byte < 128 { (f.b >> (byte - 64)) & 1 == 1 } else if byte < 192 { false } else { (f.d >> (byte - 192)) & 1 == 1 }
+    if byte < 64 { (f.lo >> byte) & 1 == 1 } else if byte < 128 { (f.hi >> (byte - 64)) & 1 == 1 } else { f.wide }
+}
+
+/// Whether the text at `pos` can go on with `f`.
+@inline
+priv fn first_at(f: First, line: [u8], pos: u64) -> bool {
+    if pos < line.len() { first_has(f, line[pos]) } else { f.end }
+}
+
+priv fn first_byte(c: u8) -> First {
+    let f = first_none(false)
+    if c < 64 { f.lo = 1u64 << c } else if c < 128 { f.hi = 1u64 << (c - 64) } else { f.wide = true }
+    f
+}
+
+priv fn first_set(s: Set) -> First {
+    First { lo: s.lo, hi: s.hi, wide: s.wide != WIDE_NONE, end: false, open: false }
+}
+
+const NEWLINE_BIT: u64 = 0x400
+
+priv fn first_place(p: Place) -> First {
+    match p {
+        Place.LineEnd | Place.TextEndNewline => First { lo: NEWLINE_BIT, hi: 0, wide: false, end: true, open: false }
+        Place.TextEnd => First { lo: 0, hi: 0, wide: false, end: true, open: false }
+        _ => first_none(true)
+    }
 }
 
 priv fn first_of(t: Ast, sets: Sets, id: u32) -> First {
     match t.nodes[id.to_u64()] {
         Node.Empty => first_none(true)
-        Node.Lit { off, len: _ } => {
-            let c = t.text[off.to_u64()]
-            let f = first_none(false)
-            if c < 64 { f.a = 1u64 << c } else if c < 128 { f.b = 1u64 << (c - 64) } else { f.d = 1u64 << (c - 192) }
-            f
-        }
-        Node.One { set } => {
-            let s = sets.all[set.to_u64()]
-            First { a: s.lo, b: s.hi, c: 0, d: if s.wide == WIDE_NONE { 0u64 } else { LEADS }, end: false, open: false }
-        }
+        Node.Lit { off, len: _ } => first_byte(t.text[off.to_u64()])
+        Node.One { set } => first_set(sets.all[set.to_u64()])
         Node.Cat { off, len } => {
             let f = first_none(true)
             for i in off.to_u64()..(off + len).to_u64() {
@@ -67,12 +81,7 @@ priv fn first_of(t: Ast, sets: Sets, id: u32) -> First {
         }
         Node.Backref { n: _, fold: _ } => first_all()
         Node.Call { n: _ } => first_all()
-        Node.At { place } => match place {
-            Place.LineEnd => First { a: 1u64 << 10, b: 0, c: 0, d: 0, end: true, open: false }
-            Place.TextEnd => First { a: 0, b: 0, c: 0, d: 0, end: true, open: false }
-            Place.TextEndNewline => First { a: 1u64 << 10, b: 0, c: 0, d: 0, end: true, open: false }
-            _ => first_none(true)
-        }
+        Node.At { place } => first_place(place)
     }
 }
 
@@ -106,4 +115,70 @@ priv fn mentions(t: Ast, p: Place) -> bool {
         if n is .At { place } && place == p { return true }
     }
     false
+}
+
+/// ASCII bytes of which at least one must be on the line for a match to be possible. All bits set: no such demand.
+priv fn needs_of(t: Ast, sets: Sets, id: u32, mut out: Vec<Bits>) {
+    match t.nodes[id.to_u64()] {
+        Node.Lit { off, len } => {
+            for i in off.to_u64()..(off + len).to_u64() {
+                let f = first_byte(t.text[i])
+                if !f.wide { out.push(Bits { lo: f.lo, hi: f.hi }) }
+            }
+        }
+        Node.One { set } => {
+            let s = sets.all[set.to_u64()]
+            if s.wide == WIDE_NONE { out.push(Bits { lo: s.lo, hi: s.hi }) }
+        }
+        Node.Cat { off, len } => {
+            for i in off.to_u64()..(off + len).to_u64() { needs_of(t, sets, t.kids[i], mut out) }
+        }
+        Node.Alt { off, len } => {
+            // Whichever arm matches, its rarest demand is met: together that is one demand on the line.
+            let all = Bits { lo: 0, hi: 0 }
+            for i in off.to_u64()..(off + len).to_u64() {
+                let arm = Vec.new<Bits>()
+                needs_of(t, sets, t.kids[i], mut arm)
+                let .Some(b) = rarest(arm) else { return }
+                all = Bits { lo: all.lo | b.lo, hi: all.hi | b.hi }
+            }
+            out.push(all)
+        }
+        Node.Rep { kid, min, max: _, mode: _ } => { if min > 0 { needs_of(t, sets, kid, mut out) } }
+        Node.Group { n: _, kid } => needs_of(t, sets, kid, mut out)
+        Node.Atomic { kid } => needs_of(t, sets, kid, mut out)
+        Node.Look { kid, behind: _, neg } => { if !neg { needs_of(t, sets, kid, mut out) } }
+        _ => {}
+    }
+}
+
+priv fn weight(b: Bits) -> u64 { b.lo.popcount() + b.hi.popcount() }
+
+/// The demand with the fewest bytes, which is the likeliest to be unmet.
+priv fn rarest(all: Vec<Bits>) -> Option<Bits> {
+    let best: Option<Bits> = .None
+    let least = std.u64.MAX
+    for b in all {
+        // Letters are on nearly every line, so a letter counts for more than a symbol.
+        let w = weight(b) + 4 * weight(Bits { lo: 0, hi: b.hi & (UPPER_HI | LOWER_HI) })
+        if w < least {
+            least = w
+            best = .Some(b)
+        }
+    }
+    best
+}
+
+/// The three rarest demands of a pattern; unused places are all ones.
+priv fn needs_of_pattern(t: Ast, sets: Sets, root: u32) -> [Bits; 3] {
+    let all = Vec.new<Bits>()
+    needs_of(t, sets, root, mut all)
+    let any = Bits { lo: ~0u64, hi: ~0u64 }
+    let out: [Bits; 3] = [any, any, any]
+    for k in 0..3 {
+        let .Some(b) = rarest(all) else { return out }
+        out[k] = b
+        all.retain { x => x.lo != b.lo || x.hi != b.hi }
+    }
+    out
 }
