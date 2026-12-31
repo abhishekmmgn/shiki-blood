@@ -79,12 +79,14 @@ priv fn parse_operand(mut s: Selectors, tokens: Vec<str>, mut at: u64) -> Option
         }
         return .Some(selectors_add(mut s, SelectorNode { kind: .Never }))
     }
+
     if token_is(tokens, at, "(") {
         at += 1
         let inner = parse_any(mut s, tokens, mut at)
         if token_is(tokens, at, ")") { at += 1 }
         return .Some(inner)
     }
+
     if is_identifier(tokens, at) {
         let names: Vec<str> = []
         while is_identifier(tokens, at) {
@@ -93,6 +95,7 @@ priv fn parse_operand(mut s: Selectors, tokens: Vec<str>, mut at: u64) -> Option
         }
         return .Some(selectors_add(mut s, SelectorNode { kind: .Names, names: move names }))
     }
+
     .None
 }
 
@@ -147,14 +150,17 @@ priv fn selectors_matches(s: Selectors, id: u32, scopes: Vec<u32>, names: Vec<st
             }
             true
         }
+
         .Any => {
             for child in s.nodes[id].children {
                 if selectors_matches(s, child, scopes, names) { return true }
             }
             false
         }
+
         .Not => !selectors_matches(s, s.nodes[id].children[0u64], scopes, names),
         .Never => false,
+
         .Names => {
             if scopes.len() < s.nodes[id].names.len() { return false }
             let next: u64 = 0

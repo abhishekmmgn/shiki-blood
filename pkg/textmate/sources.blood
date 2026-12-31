@@ -40,8 +40,12 @@ priv fn has_back_references(source: str) -> bool {
 /// Bytes of the JavaScript `\s` class or regex syntax starting at `b[i]`, or 0 when `b[i]` needs no escape.
 priv fn escaped_width(b: [u8], i: u64) -> u64 {
     let c = b[i]
-    if c == '-' || c == '\\' || c == '{' || c == '}' || c == '*' || c == '+' || c == '?' || c == '|' || c == '^' { return 1u64 }
-    if c == '$' || c == '.' || c == ',' || c == '[' || c == ']' || c == '(' || c == ')' || c == '#' || c == ' ' { return 1u64 }
+    if c == '-' || c == '\\' || c == '{' || c == '}' || c == '*' || c == '+' || c == '?' || c == '|' || c == '^' {
+        return 1u64
+    }
+    if c == '$' || c == '.' || c == ',' || c == '[' || c == ']' || c == '(' || c == ')' || c == '#' || c == ' ' {
+        return 1u64
+    }
     if c >= 9u8 && c <= 13u8 { return 1u64 }
     if c < 128u8 { return 0u64 }
     let d = std.text.decode_char(utf8_text(b[i..std.num.min(i + 3u64, b.len())]), 0u64)

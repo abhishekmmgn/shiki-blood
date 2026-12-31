@@ -34,6 +34,7 @@ test "selectors match the original" {
     names.push("comment.block.html")
     names.push("meta.embedded.x")
     names.push("string.x")
+
     let paths: Vec<str> = []
     paths.push("a")
     paths.push("a b")
@@ -44,13 +45,18 @@ test "selectors match the original" {
     paths.push("text.html.basic comment.block.html")
     paths.push("text.html.basic meta.embedded.x")
     paths.push("a string.x")
+
     assert sample_selector(r##"a b"##, names, paths) == "0:010000000;"
     assert sample_selector(r##"L:a - b"##, names, paths) == "-1:100110001;"
     assert sample_selector(r##"R:a.b, c"##, names, paths) == "1:000100000;0:000110000;"
     assert sample_selector(r##"a - (b | c.x)"##, names, paths) == "0:100100001;"
     assert sample_selector(r##"- a"##, names, paths) == "0:000001110;"
     assert sample_selector(r##"a (b, c) - string"##, names, paths) == "0:011110000;"
-    assert sample_selector(r##"L:text.html - (comment.block, text.html meta.embedded, meta.tag.*.*.html)"##, names, paths) == "-1:000001000;"
+    assert sample_selector(
+        r##"L:text.html - (comment.block, text.html meta.embedded, meta.tag.*.*.html)"##,
+        names,
+        paths
+    ) == "-1:000001000;"
     assert sample_selector(r##"a | b"##, names, paths) == "0:111110001;"
     assert sample_selector(r##"(a"##, names, paths) == "0:111110001;"
 }

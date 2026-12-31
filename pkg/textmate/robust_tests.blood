@@ -15,7 +15,12 @@ priv fn render(mut r: Registry<FakeMatcher>, grammar: u64, lines: Vec<str>) -> s
 
 priv fn fake_registry(json: str) -> Registry<FakeMatcher> fails { GrammarError } {
     let settings: Vec<ThemeSetting> = []
-    settings.push(ThemeSetting { scopes: scope_list("s"), font_style: .None, foreground: .Some("#111111"), background: .None })
+    settings.push(ThemeSetting {
+        scopes: scope_list("s"),
+        font_style: .None,
+        foreground: .Some("#111111"),
+        background: .None
+    })
     let r = Registry.with_matcher(FakeMatcher {}, "#000000", "#ffffff", settings)
     r.add_grammar(json)?
     r
@@ -173,7 +178,12 @@ test "a capture that runs its own rule again is an error, not a crash" {
     let g = r.grammar("source.loop") ?? 99u64
     let out: Vec<LineToken> = []
     let refused = false
-    let _ = r.append_line(g, "a", State.initial(), mut out) catch { PatternError { .. } => { refused = true; State.initial() } }
+    let _ = r.append_line(g, "a", State.initial(), mut out) catch {
+        PatternError { .. } => {
+            refused = true;
+            State.initial()
+        }
+    }
     assert refused
     // The registry still works afterwards.
     let _ = r.append_line(g, "b", State.initial(), mut out)?

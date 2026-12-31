@@ -3,16 +3,75 @@ namespace textmate
 
 priv fn toy_settings() -> Vec<ThemeSetting> {
     let out: Vec<ThemeSetting> = []
-    out.push(ThemeSetting { scopes: [r##""##], font_style: .None, foreground: .Some(r##"#bbbbbb"##), background: .Some(r##"#121212"##) })
-    out.push(ThemeSetting { scopes: [r##"comment"##], font_style: .Some(r##"italic"##), foreground: .Some(r##"#758575"##), background: .None })
-    out.push(ThemeSetting { scopes: [r##"keyword"##, r##"keyword.control"##], font_style: .None, foreground: .Some(r##"#4d9375"##), background: .None })
-    out.push(ThemeSetting { scopes: [r##"string"##], font_style: .None, foreground: .Some(r##"#c98a7d"##), background: .None })
-    out.push(ThemeSetting { scopes: [r##"punctuation"##], font_style: .None, foreground: .Some(r##"#666666"##), background: .None })
-    out.push(ThemeSetting { scopes: [r##"constant"##], font_style: .Some(r##"bold underline"##), foreground: .Some(r##"#c99076"##), background: .None })
-    out.push(ThemeSetting { scopes: [r##"string punctuation"##, r##"meta.block > punctuation.paren"##], font_style: .None, foreground: .Some(r##"#c98a7d77"##), background: .None })
-    out.push(ThemeSetting { scopes: [r##"meta.interp"##, r##"meta.embedded"##], font_style: .Some(r##""##), foreground: .Some(r##"#bbbbbb"##), background: .None })
-    out.push(ThemeSetting { scopes: [r##"string meta.interp keyword.control"##, r##"markup.quote keyword"##], font_style: .None, foreground: .Some(r##"#ff0000"##), background: .None })
-    out.push(ThemeSetting { scopes: [r##"entity.name"##, r##"support"##], font_style: .None, foreground: .Some(r##"#80a665"##), background: .None })
+    out.push(ThemeSetting {
+        scopes: [r##""##],
+        font_style: .None,
+        foreground: .Some(r##"#bbbbbb"##),
+        background: .Some(r##"#121212"##)
+    })
+
+    out.push(ThemeSetting {
+        scopes: [r##"comment"##],
+        font_style: .Some(r##"italic"##),
+        foreground: .Some(r##"#758575"##),
+        background: .None
+    })
+
+    out.push(ThemeSetting {
+        scopes: [r##"keyword"##, r##"keyword.control"##],
+        font_style: .None,
+        foreground: .Some(r##"#4d9375"##),
+        background: .None
+    })
+
+    out.push(ThemeSetting {
+        scopes: [r##"string"##],
+        font_style: .None,
+        foreground: .Some(r##"#c98a7d"##),
+        background: .None
+    })
+
+    out.push(ThemeSetting {
+        scopes: [r##"punctuation"##],
+        font_style: .None,
+        foreground: .Some(r##"#666666"##),
+        background: .None
+    })
+
+    out.push(ThemeSetting {
+        scopes: [r##"constant"##],
+        font_style: .Some(r##"bold underline"##),
+        foreground: .Some(r##"#c99076"##),
+        background: .None
+    })
+
+    out.push(ThemeSetting {
+        scopes: [r##"string punctuation"##, r##"meta.block > punctuation.paren"##],
+        font_style: .None,
+        foreground: .Some(r##"#c98a7d77"##),
+        background: .None
+    })
+
+    out.push(ThemeSetting {
+        scopes: [r##"meta.interp"##, r##"meta.embedded"##],
+        font_style: .Some(r##""##),
+        foreground: .Some(r##"#bbbbbb"##),
+        background: .None
+    })
+
+    out.push(ThemeSetting {
+        scopes: [r##"string meta.interp keyword.control"##, r##"markup.quote keyword"##],
+        font_style: .None,
+        foreground: .Some(r##"#ff0000"##),
+        background: .None
+    })
+
+    out.push(ThemeSetting {
+        scopes: [r##"entity.name"##, r##"support"##],
+        font_style: .None,
+        foreground: .Some(r##"#80a665"##),
+        background: .None
+    })
     out
 }
 
@@ -28,6 +87,7 @@ priv fn toy_registry() -> Registry<FakeMatcher> fails { GrammarError } {
 test "a toy grammar tokenizes like vscode-textmate" {
     let r = toy_registry()?
     let grammar = r.grammar("source.toy") ?? 99u64
+
     let lines: Vec<str> = []
     lines.push(r##"if //note TODO"##)
     lines.push(r##"a "s\n{if "x"}" 77 base"##)
@@ -54,6 +114,7 @@ test "a toy grammar tokenizes like vscode-textmate" {
     lines.push(r##">"##)
     lines.push(r##""##)
     lines.push(r##"if"##)
+
     let got = fake_render(mut r, grammar, lines)?
     assert got[0u64] == "0-2:33752065 2-3:33588225 3-5:33819905 5-9:33656065 9-14:33588225"
     assert got[1u64] == "0-2:33588225 2-3:33850881 3-4:33883649 4-5:33699329 5-6:33764865 6-7:33588737 7-9:33785345 9-10:33588737 10-11:33850881 11-12:33883649 12-13:33850881 13-14:33588737 14-15:33850881 15-16:33588225 16-18:33698817 18-23:33588225"
@@ -80,6 +141,7 @@ test "a toy grammar tokenizes like vscode-textmate" {
     assert got[22u64] == "0-1:33588225"
     assert got[23u64] == "0-0:33588225"
     assert got[24u64] == "0-2:33588225"
+
     let colors: Vec<str> = []
     for c in r.colors() { colors.push(c.clone()) }
     assert std.text.join(colors, " ") == " #BBBBBB #121212 #758575 #C99076 #80A665 #4D9375 #FF0000 #666666 #C98A7D77 #C98A7D"

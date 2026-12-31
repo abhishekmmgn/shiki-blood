@@ -24,12 +24,24 @@ fn asked(pattern: str, line: str, asks: Vec<Ask>) -> str {
 }
 
 test "a pattern ruled out further on is tried again nearer the start" {
-    assert asked("(?:\\G|z)foo", "xfoo z", [Ask { start: 0, a: true, g: true }, Ask { start: 1, a: true, g: true }]) == "none 1-4 "
-    assert asked("(?:\\A|z)foo", "foo z", [Ask { start: 0, a: false, g: true }, Ask { start: 0, a: true, g: true }]) == "none 0-3 "
+    assert asked(
+        "(?:\\G|z)foo",
+        "xfoo z",
+        [Ask { start: 0, a: true, g: true }, Ask { start: 1, a: true, g: true }]
+    ) == "none 1-4 "
+    assert asked(
+        "(?:\\A|z)foo",
+        "foo z",
+        [Ask { start: 0, a: false, g: true }, Ask { start: 0, a: true, g: true }]
+    ) == "none 0-3 "
 }
 
 test "an answer that depends on the start is not used for another start" {
-    assert asked("(?<=a).*(?:c|\\G)", "xabc", [Ask { start: 0, a: true, g: false }, Ask { start: 2, a: true, g: false }]) == "none 2-4 "
+    assert asked(
+        "(?<=a).*(?:c|\\G)",
+        "xabc",
+        [Ask { start: 0, a: true, g: false }, Ask { start: 2, a: true, g: false }]
+    ) == "none 2-4 "
 }
 
 // Where a later match is found depends on the step limit, which Oniguruma counts differently.

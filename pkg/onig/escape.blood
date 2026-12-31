@@ -31,6 +31,7 @@ priv fn escaped_char(src: [u8], mut r: Reader) -> Option<u32> fails { BadPattern
         'v' => 11
         'a' => 7
         'e' => 27
+
         'x' => {
             r.at += 1
             if peek(src, r, 0) != '{' { return .Some(read_digits(src, mut r, 16, 2)) }
@@ -39,14 +40,17 @@ priv fn escaped_char(src: [u8], mut r: Reader) -> Option<u32> fails { BadPattern
             if peek(src, r, 0) != '}' || v > 0x10FFFF { fail bad(r, "bad \\x{..}") }
             v
         }
+
         'u' => {
             r.at += 1
             return .Some(read_digits(src, mut r, 16, 4))
         }
+
         '0' => {
             r.at += 1
             return .Some(read_digits(src, mut r, 8, 2))
         }
+
         _ => {
             if (c | 32) >= 'a' && (c | 32) <= 'z' || (c >= '1' && c <= '9') { return .None }
             let s = scalar_at(src, r.at)
@@ -54,6 +58,7 @@ priv fn escaped_char(src: [u8], mut r: Reader) -> Option<u32> fails { BadPattern
             return .Some(s.0)
         }
     }
+
     r.at += 1
     .Some(plain)
 }
@@ -109,33 +114,40 @@ priv fn parse_escape(src: [u8], mut r: Reader, mut t: Ast, mut sets: Sets) -> u3
     r.at += 1
     if r.at >= src.len() { fail bad(r, "pattern ends in a backslash") }
     let c = src[r.at]
+
     if shorthand(c) is .Some(s) {
         r.at += 1
         return class_node(mut t, mut sets, s.0, s.1)
     }
+
     match c {
         'h' | 'H' => {
             r.at += 1
             hex_node(mut t, mut sets, c == 'H')
         }
+
         'N' => {
             r.at += 1
             ast_add(mut t, Node.One { set: NOT_NEWLINE })
         }
+
         'O' => {
             r.at += 1
             ast_add(mut t, Node.One { set: ANYTHING })
         }
+
         'b' => place(mut r, mut t, Place.WordEdge)
         'B' => place(mut r, mut t, Place.NotWordEdge)
         'A' => place(mut r, mut t, Place.TextStart)
         'G' => place(mut r, mut t, Place.SearchStart)
         'z' => place(mut r, mut t, Place.TextEnd)
         'Z' => place(mut r, mut t, Place.TextEndNewline)
+
         'p' | 'P' => {
             let p = read_property(src, mut r)?
             class_node(mut t, mut sets, p.0, p.1)
         }
+
         'k' | 'g' => {
             r.at += 1
             if peek(src, r, 0) != '<' { fail bad(r, "expected < after \\k or \\g") }
@@ -146,6 +158,7 @@ priv fn parse_escape(src: [u8], mut r: Reader, mut t: Ast, mut sets: Sets) -> u3
             t.called.push(n)
             ast_add(mut t, Node.Call { n })
         }
+
         _ if c >= '1' && c <= '9' => {
             let from = r.at
             let n: u32 = 0
@@ -161,6 +174,7 @@ priv fn parse_escape(src: [u8], mut r: Reader, mut t: Ast, mut sets: Sets) -> u3
             literal(mut t, mut sets, r.fold, code)
         }
         'K' | 'R' | 'X' | 'y' | 'Y' => { fail bad(r, "unsupported escape") }
+
         _ => {
             let .Some(ch) = escaped_char(src, mut r)? else {
                 // An unknown letter stands for itself.
@@ -179,15 +193,18 @@ priv fn parse_class(src: [u8], mut r: Reader, mut sets: Sets) -> u32 fails { Bad
     r.at += 1
     let neg = peek(src, r, 0) == '^'
     if neg { r.at += 1 }
+
     let d = draft_new()
     let both = NONE
     let first = true
+
     while true {
         if r.at >= src.len() { fail bad(r, "missing ]") }
         let c = src[r.at]
         if c == ']' && !first { break }
         first = false
         if c == '[' && peek(src, r, 1) == ':' && posix(src, mut r, mut d)? { continue }
+
         if c == '[' {
             let fold = r.fold
             // Only the outermost class folds case.
@@ -197,16 +214,20 @@ priv fn parse_class(src: [u8], mut r: Reader, mut sets: Sets) -> u32 fails { Bad
             draft_sub(mut d, sets, sub)
             continue
         }
+
         if c == '&' && peek(src, r, 1) == '&' {
             r.at += 2
             both = sets_add(mut sets, d, false, both)
             d = draft_new()
             continue
         }
+
         class_member(src, mut r, mut d)?
     }
+
     r.at += 1
     r.depth -= 1
+
     if r.fold && both != NONE {
         // Intersect first, then fold what is left.
         let all = sets_add(mut sets, d, false, both)
@@ -214,6 +235,7 @@ priv fn parse_class(src: [u8], mut r: Reader, mut sets: Sets) -> u32 fails { Bad
         draft_sub(mut d, sets, all)
         both = NONE
     }
+
     if r.fold { draft_fold(mut d) }
     sets_add(mut sets, d, neg, both)
 }
@@ -227,6 +249,7 @@ priv fn posix(src: [u8], mut r: Reader, mut d: Draft) -> bool fails { BadPattern
     while i < src.len() && src[i] >= 'a' && src[i] <= 'z' { i += 1 }
     if i + 1 >= src.len() || src[i] != ':' || src[i + 1] != ']' { return false }
     let name = std.bytes.to_str(src[from..i]) ?? ""
+
     if table_named(name) is .Some(t) {
         draft_table(mut d, t, neg)
     } else if name == "xdigit" {
@@ -238,6 +261,7 @@ priv fn posix(src: [u8], mut r: Reader, mut d: Draft) -> bool fails { BadPattern
     } else {
         return false
     }
+
     r.at = i + 2
     true
 }
@@ -246,10 +270,12 @@ priv fn posix(src: [u8], mut r: Reader, mut d: Draft) -> bool fails { BadPattern
 priv fn class_member(src: [u8], mut r: Reader, mut d: Draft) fails { BadPattern } {
     let .Some(lo) = class_char(src, mut r, mut d)? else { return }
     let next = peek(src, r, 1)
-    if peek(src, r, 0) != '-' || next == ']' || next == 0 || (next == '&' && peek(src, r, 2) == '&') || (next == '[' && peek(src, r, 2) != 0) {
+    if peek(src, r, 0) != '-' || next == ']' || next == 0 ||
+        (next == '&' && peek(src, r, 2) == '&') || (next == '[' && peek(src, r, 2) != 0) {
         draft_range(mut d, lo, lo)
         return
     }
+
     r.at += 1
     let .Some(hi) = class_char(src, mut r, mut d)? else {
         // `a-\w`: no range, so both ends count by themselves.
@@ -268,6 +294,7 @@ priv fn class_char(src: [u8], mut r: Reader, mut d: Draft) -> Option<u32> fails 
         r.at += s.1
         return .Some(s.0)
     }
+
     r.at += 1
     if r.at >= src.len() { fail bad(r, "missing ]") }
     let c = src[r.at]
@@ -276,21 +303,25 @@ priv fn class_char(src: [u8], mut r: Reader, mut d: Draft) -> Option<u32> fails 
         draft_table(mut d, s.0, s.1)
         return .None
     }
+
     match c {
         'h' | 'H' => {
             r.at += 1
             draft_hex(mut d, c == 'H')
             .None
         }
+
         'p' | 'P' => {
             let p = read_property(src, mut r)?
             draft_table(mut d, p.0, p.1)
             .None
         }
+
         'b' => {
             r.at += 1
             .Some(8)
         }
+
         _ => {
             if c >= '1' && c <= '7' { return .Some(read_digits(src, mut r, 8, 3)) }
             let .Some(ch) = escaped_char(src, mut r)? else {

@@ -48,18 +48,31 @@ priv fn close_captures<M>(mut cx: Context<M>, mut g: Grammar, base: u64, upto: u
 }
 
 /// Apply a rule's captures (its end or while captures when `closing`) to the match in `caps`.
-priv fn handle_captures<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], line_id: u64, is_first: bool, frame: u32, rule: u32, closing: bool, caps: Vec<onig.Span>) fails { PatternError } {
+priv fn handle_captures<M: Matcher>(
+    mut cx: Context<M>,
+    mut g: Grammar,
+    line: [u8],
+    line_id: u64,
+    is_first: bool,
+    frame: u32,
+    rule: u32,
+    closing: bool,
+    caps: Vec<onig.Span>
+) fails { PatternError } {
     let closers = closing && !(g.build.rules[rule].kind is .Match)
     let count = if closers { g.build.rules[rule].end_captures.len() } else { g.build.rules[rule].captures.len() }
     if count == 0u64 { return }
+
     let max_end = caps[0u64].hi.to_u64()
     let base = cx.local.len()
+
     for i in 0..std.num.min(count, caps.len()) {
         let capture = if closers { g.build.rules[rule].end_captures[i] } else { g.build.rules[rule].captures[i] }
         if capture == 0u32 || caps[i].lo == onig.NONE || caps[i].lo == caps[i].hi { continue }
         let lo = caps[i].lo.to_u64()
         let hi = caps[i].hi.to_u64()
         if lo > max_end { break }
+
         close_captures(mut cx, mut g, base, lo)
         if cx.local.len() > base {
             let node = cx.local[cx.local.len() - 1u64].node
@@ -67,14 +80,20 @@ priv fn handle_captures<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u
         } else {
             produce(mut cx, mut g, frame, lo)
         }
+
         if g.build.rules[capture].retokenize != 0u32 {
             retokenize(mut cx, mut g, line, line_id, is_first, frame, capture, caps, i)?
         } else if !g.build.rules[capture].name.is_empty() {
-            let under = if cx.local.len() > base { cx.local[cx.local.len() - 1u64].node } else { cx.frames[frame].content_scopes }
+            let under = if cx.local.len() > base {
+                cx.local[cx.local.len() - 1u64].node
+            } else {
+                cx.frames[frame].content_scopes
+            }
             let node = push_name(mut cx, g, capture, under, line, caps)
             cx.local.push(LocalScope { node, end: hi })
         }
     }
+
     close_captures(mut cx, mut g, base, 18_446_744_073_709_551_615u64)
 }
 
@@ -82,11 +101,22 @@ priv fn handle_captures<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u
 const MAX_DEPTH: u64 = 200
 
 /// Run the capture's own patterns over its text, on a stack that is discarded afterwards.
-priv fn retokenize<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], line_id: u64, is_first: bool, frame: u32, capture: u32, caps: Vec<onig.Span>, index: u64) fails { PatternError } {
+priv fn retokenize<M: Matcher>(
+    mut cx: Context<M>,
+    mut g: Grammar,
+    line: [u8],
+    line_id: u64,
+    is_first: bool,
+    frame: u32,
+    capture: u32,
+    caps: Vec<onig.Span>,
+    index: u64
+) fails { PatternError } {
     let lo = caps[index].lo.to_u64()
     let hi = caps[index].hi.to_u64()
     let name_node = push_name(mut cx, g, capture, cx.frames[frame].content_scopes, line, caps)
     let content_node = push_content_name(mut cx, g, capture, name_node, line, caps)
+
     let top = push_frame(mut cx.frames, Frame {
         parent: frame,
         rule: g.build.rules[capture].retokenize,
@@ -98,10 +128,16 @@ priv fn retokenize<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], l
         content_scopes: content_node,
         state: 0u32,
     })
+
     cx.line_count += 1
     let start = LineStart { top, pos: lo, anchor: 18_446_744_073_709_551_615u64, is_first: is_first && lo == 0u64 }
+
     if cx.depth == MAX_DEPTH {
-        fail PatternError { pattern: g.build.rules[g.build.rules[capture].retokenize].source.clone(), at: 0u64, why: "its captures run it again without end" }
+        fail PatternError {
+            pattern: g.build.rules[g.build.rules[capture].retokenize].source.clone(),
+            at: 0u64,
+            why: "its captures run it again without end"
+        }
     }
     cx.depth += 1
     let _ = tokenize_string(mut cx, mut g, line[0u64..hi], cx.line_count, start, false)?

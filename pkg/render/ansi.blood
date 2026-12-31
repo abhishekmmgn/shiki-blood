@@ -31,7 +31,13 @@ pub fn AnsiStyles.new(theme: Theme, colors: [str]) -> AnsiStyles {
 }
 
 /// Appends `tokensToANSI`'s output for tokenized lines: every line ends with `\n`.
-pub fn write_ansi(mut out: std.bytes.Bytes, src: [u8], lines: [Line], tokens: [textmate.LineToken], styles: AnsiStyles) {
+pub fn write_ansi(
+    mut out: std.bytes.Bytes,
+    src: [u8],
+    lines: [Line],
+    tokens: [textmate.LineToken],
+    styles: AnsiStyles
+) {
     // The next escape byte in the source, which `ansis` would rewrite.
     let escape = std.bytes.find_byte(src, 0, src.len(), 27)
     for line in lines {
@@ -124,6 +130,7 @@ priv fn ansis_rgb(hex: str) -> u64 {
     let start: u64 = 0
     let run: u64 = 0
     let i: u64 = 0
+
     while i < bytes.len() && run < 6 {
         if is_hex(bytes[i]) {
             if run == 0 { start = i }
@@ -135,6 +142,7 @@ priv fn ansis_rgb(hex: str) -> u64 {
         }
         i += 1
     }
+
     if run != 3 && run != 6 { return 0 }
     let value: u64 = 0
     for k in start..start + run {

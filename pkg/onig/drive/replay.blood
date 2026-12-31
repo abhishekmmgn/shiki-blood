@@ -27,55 +27,81 @@ priv fn read_calls(text: str) -> Vec<Call> fails { std.Malformed, std.Overflow }
             nums[k] = std.num.parse_u64(row[at..end])?
             at = end + 1
         }
-        calls.push(Call { scanner: nums[0], line: nums[1], start: nums[2], allow_a: nums[3] == 1, allow_g: nums[4] == 1, want: row[at..].clone() })
+        calls.push(Call {
+            scanner: nums[0],
+            line: nums[1],
+            start: nums[2],
+            allow_a: nums[3] == 1,
+            allow_g: nums[4] == 1,
+            want: row[at..].clone()
+        })
     }
     calls
 }
 
-pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.Overflow, onig.BadPattern } {
+pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, onig.BadPattern } {
     let args = std.os.args()
     if args.len() < 2 {
         std.sys.Stdio.eprintln("usage: replay DIR ROUNDS")
         return
     }
+
     let dir = args[0].clone()
     let rounds = std.num.parse_u64(args[1])?
     let patterns = std.sys.Fs.read_text("$dir/patterns")?.split("\0")
     let lines = std.sys.Fs.read_text("$dir/lines")?.split("\0")
     let rows = std.sys.Fs.read_text("$dir/scanners")?.lines()
     let calls = read_calls(std.sys.Fs.read_text("$dir/calls")?)?
+
     let compile_from = std.sys.Clock.now()
     let pool = onig.Pool.new()
     let ids = Vec.new<u32>()
     for p in patterns { ids.push(pool.intern(p)?) }
     let compile_ns = std.sys.Clock.now() - compile_from
+
     let scanners = Vec.new<onig.Scanner>()
     for row in rows {
         let mine = Vec.new<u32>()
         for n in row.split(" ") { mine.push(ids[std.num.parse_u64(n)?]) }
         scanners.push(onig.Scanner.new(move mine))
     }
+
     let scratch = onig.Scratch.new()
     let caps = Vec.new<onig.Span>()
     let wrong: u64 = 0
+
     for k in 0..calls.len() {
         let c = calls[k]
-        let got = shown(scanners[c.scanner].find(mut pool, lines[c.line], c.line, c.start, c.allow_a, c.allow_g, mut scratch, mut caps), caps)
+        let got = shown(
+            scanners[c.scanner].find(mut pool, lines[c.line], c.line, c.start,
+                c.allow_a, c.allow_g, mut scratch, mut caps),
+            caps
+        )
         if got != c.want {
             wrong += 1
-            if wrong <= 5 { std.sys.Stdio.eprintln("call $k: scanner ${c.scanner} line ${c.line} start ${c.start}: got $got, want ${c.want}") }
+            if wrong <= 5 {
+                std.sys.Stdio.eprintln("call $k: scanner ${c.scanner} line ${c.line} start ${c.start}: got $got, want ${c.want}")
+            }
         }
     }
+
     // Timed rounds use new line ids, so nothing carries over from one round to the next.
     let best: u64 = std.u64.MAX
     let hits: u64 = 0
     for r in 0..rounds {
         let from = std.sys.Clock.now()
         for c in calls {
-            if scanners[c.scanner].find(mut pool, lines[c.line], (r + 1) * 10_000_000 + c.line, c.start, c.allow_a, c.allow_g, mut scratch, mut caps).is_some() { hits += 1 }
+            if scanners[c.scanner].find(mut pool, lines[c.line], (r + 1) * 10_000_000 + c.line, c.start,
+                c.allow_a, c.allow_g, mut scratch, mut caps).is_some() {
+                hits += 1
+            }
         }
         best = std.num.min(best, std.sys.Clock.now() - from)
     }
+
     let per_call = if calls.len() == 0 { 0u64 } else { best / calls.len() }
-    std.sys.Stdio.write_out("calls ${calls.len()} wrong $wrong compile_us ${compile_ns / 1000} best_ms ${best / 1_000_000} ns_per_call $per_call hits $hits\n")?
+    std.sys.Stdio.write_out(
+        "calls ${calls.len()} wrong $wrong compile_us ${compile_ns / 1000} best_ms ${best / 1_000_000} ns_per_call $per_call hits $hits\n"
+    )?
 }

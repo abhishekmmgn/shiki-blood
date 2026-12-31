@@ -9,7 +9,10 @@ const dir = process.argv[2]
 const out = path.join(path.dirname(fileURLToPath(import.meta.url)), '../pkg/grammars')
 const raw = (s) => { let h = '#'; while (s.includes(`"${h}`)) h += '#'; return `r${h}"${s}"${h}` }
 const constant = name => name.toUpperCase().replaceAll('-', '_')
-const files = [['langs', 'Grammar JSON, as Shiki\'s `@shikijs/langs` exports it'], ['themes', 'Theme JSON, as Shiki\'s `@shikijs/themes` exports it']]
+const files = [
+  ['langs', 'Grammar JSON, as Shiki\'s `@shikijs/langs` exports it'],
+  ['themes', 'Theme JSON, as Shiki\'s `@shikijs/themes` exports it']
+]
 for (const [kind, doc] of files) {
   for (const f of fs.readdirSync(path.join(dir, kind)).filter(f => f.endsWith('.json')).sort()) {
     const name = f.slice(0, -5)

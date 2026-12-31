@@ -22,20 +22,24 @@ priv fn before_of(t: Ast, sets: Sets, id: u32) -> First {
             }
             f
         }
+
         Node.Alt { off, len } => {
             let f = first_none(false)
             for i in off.to_u64()..(off + len).to_u64() { f = first_join(f, before_of(t, sets, t.kids[i]), false) }
             f
         }
+
         Node.Rep { kid, min, max: _, mode: _ } => if min > 0 { before_of(t, sets, kid) } else { first_all() }
         Node.Group { n: _, kid } => before_of(t, sets, kid)
         Node.Atomic { kid } => before_of(t, sets, kid)
+
         Node.Look { kid, behind, neg } => {
             if !behind { return if neg { first_all() } else { before_of(t, sets, kid) } }
             if !neg { return last_of(t, sets, kid) }
             let no = one_char_arms(t, sets, kid)
             First { lo: ~no.lo, hi: ~no.hi, wide: !no.wide, end: true, open: false }
         }
+
         Node.At { place } => {
             match place {
                 Place.LineStart => First { lo: NEWLINE_BIT, hi: 0, wide: false, end: true, open: false }
@@ -43,6 +47,7 @@ priv fn before_of(t: Ast, sets: Sets, id: u32) -> First {
                 _ => first_all()
             }
         }
+
         _ => first_all()
     }
 }
@@ -86,7 +91,11 @@ priv fn last_of(t: Ast, sets: Sets, id: u32) -> First {
             for i in off.to_u64()..(off + len).to_u64() { f = first_join(f, last_of(t, sets, t.kids[i]), false) }
             f
         }
-        Node.At { place } => if place == Place.LineStart { First { lo: NEWLINE_BIT, hi: 0, wide: false, end: true, open: false } } else { first_all() }
+        Node.At { place } => if place == Place.LineStart {
+            First { lo: NEWLINE_BIT, hi: 0, wide: false, end: true, open: false }
+        } else {
+            first_all()
+        }
         _ => first_all()
     }
 }

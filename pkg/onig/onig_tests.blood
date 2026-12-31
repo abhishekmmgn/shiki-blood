@@ -133,7 +133,9 @@ test "class members that are easy to misread" {
 }
 
 test "refuses what it does not support instead of guessing" {
-    for p in ["\\p{alpha", "a\\Kb", "\\R", "\\X", "\\k<0>", "\\k<4294967297>", "[[:graph:]]", "(?:(?<a>x)|(?<a>y))\\k<a>"] { assert one(p, "a") == "bad" }
+    for p in ["\\p{alpha", "a\\Kb", "\\R", "\\X", "\\k<0>", "\\k<4294967297>", "[[:graph:]]", "(?:(?<a>x)|(?<a>y))\\k<a>"] {
+        assert one(p, "a") == "bad"
+    }
     assert one("(?:){10000}{10000}{10000}", "a") == "bad"
     let long = "a"
     for _ in 0..10_000 { long.push("{1,1}") }

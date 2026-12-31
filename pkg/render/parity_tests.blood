@@ -72,18 +72,22 @@ test "HTML and ANSI match the reference" {
         let cases = member(data, "cases")
         assert cases.len() > 200
         let wrong: Vec<str> = []
+
         for i in 0..cases.len() {
             let c = item(cases, i)
             let theme = case_theme(data, text(member(c, "theme")))?
             let code = text(member(c, "code"))
             let plain = boolean(member(c, "plain"))
             let colors = string_list(member(c, "colors"))
+
             let tokens: Vec<textmate.LineToken> = []
             let lines = case_lines(code, member(c, "lines"), plain, mut tokens)
+
             let html = std.bytes.Bytes.new()
             let ansi = std.bytes.Bytes.new()
             let html_styles = HtmlStyles.new(theme, colors)
             let ansi_styles = AnsiStyles.new(theme, colors)
+
             if plain {
                 write_plain_html(mut html, code, lines, html_styles)
                 write_plain_ansi(mut ansi, code, lines, ansi_styles)
@@ -91,9 +95,11 @@ test "HTML and ANSI match the reference" {
                 write_html(mut html, code, lines, tokens, html_styles)
                 write_ansi(mut ansi, code, lines, tokens, ansi_styles)
             }
+
             if (html.to_str() ?? "") != text(member(c, "html")) { wrong.push("html: ${text(member(c, "name"))}") }
             if (ansi.to_str() ?? "") != text(member(c, "ansi")) { wrong.push("ansi: ${text(member(c, "name"))}") }
         }
+
         assert std.text.join(wrong, "\n") == ""
     }
 }
@@ -103,6 +109,7 @@ test "themes normalise as the reference does" {
         let data = load_cases()?
         let expected = member(data, "normalized")
         assert expected.len() > 5
+
         for i in 0..expected.len() {
             let e = item(expected, i)
             let theme = case_theme(data, text(member(e, "theme")))?
@@ -110,6 +117,7 @@ test "themes normalise as the reference does" {
             assert theme.dark == boolean(member(e, "dark"))
             assert theme.fg == text(member(e, "fg"))
             assert theme.bg == text(member(e, "bg"))
+
             let settings = member(e, "settings")
             assert theme.settings.len() == settings.len()
             for k in 0..settings.len() {
@@ -121,6 +129,7 @@ test "themes normalise as the reference does" {
                 assert shown(theme.settings[k].foreground) == shown(member(s, "foreground").as_str())
                 assert shown(theme.settings[k].background) == shown(member(s, "background").as_str())
             }
+
             let replacements = member(e, "replacements")
             assert theme.replacements.len() == replacements.len()
             for k in 0..replacements.len() {
@@ -181,6 +190,7 @@ test "options parse as the reference CLI parses them" {
         let cases = member(data, "cli")
         assert cases.len() > 3000
         let wrong: Vec<str> = []
+
         for i in 0..cases.len() {
             let c = item(cases, i)
             let args = string_list(item(c, 0))
@@ -189,7 +199,12 @@ test "options parse as the reference CLI parses them" {
             let flags = member(e, "flags")
             // `file` stands for a number pushed as a file, whichever option did it.
             let bad = member(e, "bad").as_str()
-            let same_bad = if bad is .Some("file") { got.bad_value.is_some() } else { shown(got.bad_value) == shown(bad) }
+            let same_bad = if bad is .Some("file") {
+                got.bad_value.is_some()
+            } else {
+                shown(got.bad_value) == shown(bad)
+            }
+
             let same = got.theme == text(member(e, "theme"))
                 && shown(got.lang) == shown(member(e, "lang").as_str())
                 && got.html == boolean(member(e, "html"))
@@ -200,8 +215,10 @@ test "options parse as the reference CLI parses them" {
                 && (member(e, "files").is_null() || (got.files.len() == member(e, "files").len()
                     && std.text.join(got.files, "\x1f") == std.text.join(string_list(member(e, "files")), "\x1f")))
                 && same_bad
+
             if !same && wrong.len() < 10 { wrong.push(std.text.join(args, " ")) }
         }
+
         assert std.text.join(wrong, "\n") == ""
     }
 }

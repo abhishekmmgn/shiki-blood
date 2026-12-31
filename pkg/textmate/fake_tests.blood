@@ -46,6 +46,7 @@ struct FakeAt { pos: u64, start: u64, allow_a: bool, allow_g: bool }
 priv fn fake_seq(p: [u8], from: u64, to: u64, line: [u8], at: FakeAt, mut caps: Vec<onig.Span>) -> Option<u64> {
     let pos = at.pos
     let i = from
+
     while i < to {
         let c = p[i]
         if c == '\\' {
@@ -82,6 +83,7 @@ priv fn fake_seq(p: [u8], from: u64, to: u64, line: [u8], at: FakeAt, mut caps: 
         }
         i += 1
     }
+
     .Some(pos)
 }
 
@@ -105,7 +107,16 @@ impl Matcher for FakeMatcher {
         (m.scanners.len() - 1u64).to_u32()
     }
 
-    fn find(mut m: FakeMatcher, scanner: u32, line: [u8], line_id: u64, start: u64, allow_a: bool, allow_g: bool, mut caps: Vec<onig.Span>) -> Option<u64> {
+    fn find(
+        mut m: FakeMatcher,
+        scanner: u32,
+        line: [u8],
+        line_id: u64,
+        start: u64,
+        allow_a: bool,
+        allow_g: bool,
+        mut caps: Vec<onig.Span>
+    ) -> Option<u64> {
         for pos in start..=line.len() {
             for i in 0..m.scanners[scanner].len() {
                 let source = m.sources[m.scanners[scanner][i]].clone()

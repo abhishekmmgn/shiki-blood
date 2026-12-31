@@ -102,10 +102,12 @@ priv fn scopes_parents_match(s: Scopes, node: u32, wanted: Vec<str>) -> bool {
 priv fn scopes_child(mut s: Scopes, theme: Theme, parent: u32, scope: u32, root_meta: u32) -> u32 {
     let key = (parent.to_u64() << 32u64) | scope.to_u64()
     if s.children.get_view(key) is .Some(found) { return found }
+
     if s.rules_of[scope] == ABSENT {
         s.rules_of[scope] = s.matched.len().to_u32()
         s.matched.push(theme_rules_for(theme, s.names[scope]))
     }
+
     let meta = if parent == ABSENT { root_meta } else { s.nodes[parent].meta }
     let list = s.rules_of[scope]
     let found: u64 = 0
@@ -113,12 +115,14 @@ priv fn scopes_child(mut s: Scopes, theme: Theme, parent: u32, scope: u32, root_
         if scopes_parents_match(s, parent, theme.parents[s.matched[list][found].parents]) { break }
         found += 1
     }
+
     if found < s.matched[list].len() {
         let rule = s.matched[list][found]
         meta = set_metadata(meta, s.types[scope], rule.font_style, rule.fg, rule.bg)
     } else {
         meta = set_metadata(meta, s.types[scope], -1, 0u32, 0u32)
     }
+
     let id = s.nodes.len().to_u32()
     s.nodes.push(ScopeNode { parent, scope, meta })
     s.children.insert(key, id)

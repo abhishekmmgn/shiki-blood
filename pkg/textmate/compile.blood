@@ -52,6 +52,7 @@ priv fn build_rule(mut b: Build, raw: RawStore, mut scopes: Scopes, desc: Desc, 
         r.captures = compile_captures(mut b, raw, mut scopes, instance, raw.rules[i].captures, env)
         return r
     }
+
     if !raw.rules[i].has_begin {
         let r = named_rule(mut scopes, .IncludeOnly, raw.rules[i].name, raw.rules[i].content_name)
         let inner = env
@@ -70,14 +71,17 @@ priv fn build_rule(mut b: Build, raw: RawStore, mut scopes: Scopes, desc: Desc, 
         }
         return r
     }
+
     let kind: RuleKind = if raw.rules[i].while_src.is_empty() { .BeginEnd } else { .BeginWhile }
     let r = named_rule(mut scopes, kind, raw.rules[i].name, raw.rules[i].content_name)
     r.source = rewrite_z(raw.rules[i].begin)
+
     let begin = first_present(raw.rules[i].begin_captures, raw.rules[i].captures)
     r.captures = compile_captures(mut b, raw, mut scopes, instance, begin, env)
     let closing = if kind is .BeginEnd { raw.rules[i].end_captures } else { raw.rules[i].while_captures }
     let end = first_present(closing, raw.rules[i].captures)
     r.end_captures = compile_captures(mut b, raw, mut scopes, instance, end, env)
+
     if kind is .BeginEnd {
         let pattern = if raw.rules[i].end.is_empty() { "\u{ffff}" } else { raw.rules[i].end.clone() }
         r.end_source = rewrite_z(pattern)
@@ -85,6 +89,7 @@ priv fn build_rule(mut b: Build, raw: RawStore, mut scopes: Scopes, desc: Desc, 
     } else {
         r.end_source = rewrite_z(raw.rules[i].while_src)
     }
+
     r.end_refs = has_back_references(r.end_source)
     compile_patterns(mut b, raw, mut scopes, desc, env, mut r)
     r
@@ -92,7 +97,14 @@ priv fn build_rule(mut b: Build, raw: RawStore, mut scopes: Scopes, desc: Desc, 
 
 priv fn first_present(a: u32, b: u32) -> u32 { if a == ABSENT { b } else { a } }
 
-priv fn compile_captures(mut b: Build, raw: RawStore, mut scopes: Scopes, instance: u32, set: u32, env: u32) -> Vec<u32> {
+priv fn compile_captures(
+    mut b: Build,
+    raw: RawStore,
+    mut scopes: Scopes,
+    instance: u32,
+    set: u32,
+    env: u32
+) -> Vec<u32> {
     let out: Vec<u32> = []
     if set == ABSENT { return out }
     let highest: u32 = 0
@@ -139,6 +151,7 @@ priv fn compile_patterns(mut b: Build, raw: RawStore, mut scopes: Scopes, desc: 
 priv fn add_include(mut b: Build, raw: RawStore, mut scopes: Scopes, include: str, env: u32, mut out: Vec<u32>) {
     let found: Option<Desc> = .None
     let target = env
+
     if include == "$$self" || include == "$$base" {
         found = lookup_name(b.compiler, raw, env, include)
     } else if include.starts_with("#") {
@@ -155,6 +168,7 @@ priv fn add_include(mut b: Build, raw: RawStore, mut scopes: Scopes, include: st
             found = lookup_name(b.compiler, raw, target, name)
         }
     }
+
     if found is .Some(desc) {
         let id = compile_rule(mut b, raw, mut scopes, desc, target)
         keep_pattern(b, id, mut out)

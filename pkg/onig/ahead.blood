@@ -7,38 +7,59 @@ priv fn next_from(c: Code, sets: Sets, known: Vec<First>, from: u64, pc: u64) ->
     match c.insts[pc] {
         Inst.Fail => first_none(false)
         Inst.Text { off, len: _ } => first_byte(c.text[off.to_u64()])
+
         Inst.TextFold { off, len: _ } => {
             let letter = c.text[off.to_u64()]
             let f = first_byte(letter)
             First { hi: f.hi | f.hi >> 32, wide: letter == 's' || letter == 'k', ..f }
         }
         Inst.One { set } => first_set(sets.all[set.to_u64()])
+
         Inst.Run { set, min, max: _, mode: _, then: _ } => {
             let own = first_set(sets.all[set.to_u64()])
             if min > 0 { own } else { first_join(own, after, false) }
         }
-        Inst.Split { next, other, a: _, b: _ } => first_join(known[next.to_u64() - from], known[other.to_u64() - from], false)
+
+        Inst.Split { next, other, a: _, b: _ } => first_join(
+            known[next.to_u64() - from],
+            known[other.to_u64() - from],
+            false
+        )
         Inst.Jump { to } => known[to.to_u64() - from]
+
         Inst.Switch { table } => {
             let f = first_none(false)
-            for k in table.to_u64()..(table.to_u64() + SWITCH_SIZE) { f = first_join(f, known[c.tables[k].to_u64() - from], false) }
+            for k in table.to_u64()..(table.to_u64() + SWITCH_SIZE) {
+                f = first_join(f, known[c.tables[k].to_u64() - from], false)
+            }
             f
         }
+
         Inst.Save { slot: _ } => after
         Inst.SaveLast { slot: _, from: _ } => after
         Inst.Progress { slot: _, exit } => first_join(after, known[exit.to_u64() - from], false)
         Inst.Mark { after: end } => if end == NONE { after } else { known[end.to_u64() - from] }
         Inst.NegMark { other } => known[other.to_u64() - from]
+
         // An atomic group takes its first way through even if what follows then fails, so nothing inside may look past it.
         Inst.AtomicDone => first_all()
+
         Inst.BehindSet { set: _, to, neg: _ } => either(known, from, after, to)
         Inst.BehindText { off: _, to, len: _, neg: _ } => either(known, from, after, to)
+
         Inst.AheadSet { set, to, neg } => {
             if to != NONE { return either(known, from, after, to) }
             let s = sets.all[set.to_u64()]
             if neg { First { lo: after.lo & ~s.lo, hi: after.hi & ~s.hi, ..after } } else { first_set(s) }
         }
-        Inst.AheadText { off, to, len: _, neg } => if to != NONE { either(known, from, after, to) } else if neg { after } else { first_byte(c.text[off.to_u64()]) }
+        Inst.AheadText { off, to, len: _, neg } => if to != NONE {
+            either(known, from, after, to)
+        } else if neg {
+            after
+        } else {
+            first_byte(c.text[off.to_u64()])
+        }
+
         Inst.At { place } => {
             let f = first_place(place)
             if f.open { after } else { f }
@@ -68,6 +89,7 @@ priv fn guard_id(mut c: Code, f: First) -> u16 {
 priv fn look_ahead(mut c: Code, sets: Sets, from: u64) {
     let n = c.insts.len() - from
     let known = Vec.filled<First>(n, first_none(false))
+
     // Loops jump backwards, so repeat until nothing grows. Every round only adds bytes, and two or three are enough.
     let changed = true
     while changed {
@@ -81,6 +103,7 @@ priv fn look_ahead(mut c: Code, sets: Sets, from: u64) {
             }
         }
     }
+
     for k in 0..n {
         match c.insts[from + k] {
             Inst.Split { next, other, a: _, b: _ } => {
@@ -88,6 +111,7 @@ priv fn look_ahead(mut c: Code, sets: Sets, from: u64) {
                 let b = guard_id(mut c, known[other.to_u64() - from])
                 c.insts[from + k] = Inst.Split { next, other, a, b }
             }
+
             Inst.Run { set, min, max, mode, then: _ } => {
                 let follow = known[k + 1]
                 let own = first_set(sets.all[set.to_u64()])
@@ -100,6 +124,7 @@ priv fn look_ahead(mut c: Code, sets: Sets, from: u64) {
             _ => {}
         }
     }
+
     thread_jumps(mut c, from)
 }
 
@@ -107,7 +132,9 @@ priv fn look_ahead(mut c: Code, sets: Sets, from: u64) {
 priv fn thread_jumps(mut c: Code, from: u64) {
     for k in from..c.insts.len() {
         match c.insts[k] {
-            Inst.Split { next, other, a, b } => { c.insts[k] = Inst.Split { next: landing(c.insts, next), other: landing(c.insts, other), a, b } }
+            Inst.Split { next, other, a, b } => {
+                c.insts[k] = Inst.Split { next: landing(c.insts, next), other: landing(c.insts, other), a, b }
+            }
             Inst.Switch { table } | Inst.SwitchBack { table } => {
                 for e in table.to_u64()..(table.to_u64() + SWITCH_SIZE) { c.tables[e] = landing(c.insts, c.tables[e]) }
             }
@@ -115,10 +142,14 @@ priv fn thread_jumps(mut c: Code, from: u64) {
             _ => {}
         }
     }
+
     for k in from..c.insts.len() {
         let .Jump { to } = c.insts[k] else { continue }
         let there = c.insts[to.to_u64()]
-        if there is .Split { next: _, other: _, a: _, b: _ } || there is .Switch { table: _ } || there is .SwitchBack { table: _ } || there is .Match || there is .Fail { c.insts[k] = there }
+        if there is .Split { next: _, other: _, a: _, b: _ } || there is .Switch { table: _ } ||
+            there is .SwitchBack { table: _ } || there is .Match || there is .Fail {
+            c.insts[k] = there
+        }
     }
 }
 

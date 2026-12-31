@@ -7,6 +7,7 @@ priv fn short_look(mut sets: Sets, b: Builder, t: Ast, id: u32, to: u32) -> Opti
     if single(mut sets, t, kid, b.captures) is .Some(set) {
         return .Some(if behind { Inst.BehindSet { set, to, neg } } else { Inst.AheadSet { set, to, neg } })
     }
+
     let .Some(lit) = plain_text(t, kid) else { return .None }
     if lit.hi > 60_000 { return .None }
     let off = lit.lo + b.text_base
@@ -20,10 +21,16 @@ priv fn emit_any_look(mut code: Vec<Inst>, mut sets: Sets, b: Builder, t: Ast, o
     let end = here(code) + len.to_u32()
     let easy = Vec.new<Inst>()
     let texts = Vec.new<Inst>()
+
     for i in off..(off + len) {
         let .Some(look) = short_look(mut sets, b, t, t.kids[i], end) else { return false }
-        if look is .BehindSet { set: _, to: _, neg: _ } || look is .AheadSet { set: _, to: _, neg: _ } { easy.push(look) } else { texts.push(look) }
+        if look is .BehindSet { set: _, to: _, neg: _ } || look is .AheadSet { set: _, to: _, neg: _ } {
+            easy.push(look)
+        } else {
+            texts.push(look)
+        }
     }
+
     easy.append_copy(texts)
     for k in 0..easy.len() {
         // The last one has nothing after it to fall back on.
@@ -45,19 +52,30 @@ priv fn without_target(i: Inst) -> Inst {
 /// `(?:S|R)*` where `S` is one character and `R` can never start with it, as in `([^{}]|\{[^}]*})*`. Written as
 /// `S*(?:R S*)*`, which tries the same matches in the same order. The loop's body may be one capturing group. Returns
 /// false when the loop has another shape.
-priv fn emit_mixed_loop(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut b: Builder, t: Ast, body: u32) -> bool fails { BadPattern } {
+priv fn emit_mixed_loop(
+    mut code: Vec<Inst>,
+    mut tables: Vec<u32>,
+    mut sets: Sets,
+    mut b: Builder,
+    t: Ast,
+    body: u32
+) -> bool fails { BadPattern } {
     let id = body
     let group = NONE
+
     while t.nodes[id.to_u64()] is .Group { n, kid } {
         if group != NONE || t.called.contains(n) { return false }
         if b.captures { group = n }
         id = kid
     }
+
     let .Alt { off, len } = t.nodes[id.to_u64()] else { return false }
+
     let easy = draft_new()
     let any = false
     let rest = Vec.new<u32>()
     let starts = first_none(false)
+
     for i in off.to_u64()..(off + len).to_u64() {
         if single(mut sets, t, t.kids[i], b.captures) is .Some(one) {
             draft_sub(mut easy, sets, one)
@@ -69,10 +87,12 @@ priv fn emit_mixed_loop(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Set
         starts = first_join(starts, f, false)
         rest.push(t.kids[i])
     }
+
     if !any || rest.len() == 0 { return false }
     let set = sets_add(mut sets, easy, false, NONE)
     let own = first_set(sets.all[set.to_u64()])
     if own.lo & starts.lo != 0 || own.hi & starts.hi != 0 || (own.wide && starts.wide) { return false }
+
     let run = Inst.Run { set, min: 0, max: NO_LIMIT, mode: GREEDY, then: ANY_NEXT }
     let from = b.slots
     if group != NONE { b.slots += 1 }
@@ -80,6 +100,7 @@ priv fn emit_mixed_loop(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Set
     let split = emit(mut code, Inst.Match)
     if group != NONE { code.push(Inst.Save { slot: group * 2 }) }
     let exits = Vec.new<u32>()
+
     for k in 0..rest.len() {
         let next = if k + 1 < rest.len() { emit(mut code, Inst.Match) } else { NONE }
         emit_node(mut code, mut tables, mut sets, mut b, t, rest[k])?
@@ -88,6 +109,7 @@ priv fn emit_mixed_loop(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Set
             patch(mut code, next, split_to(next + 1, here(code)))
         }
     }
+
     let to = here(code)
     for e in exits { patch(mut code, e, Inst.Jump { to }) }
     if group != NONE { code.push(Inst.Save { slot: group * 2 + 1 }) }
@@ -137,24 +159,41 @@ const SWITCH_SIZE: u64 = 130
 
 /// Many alternatives: jump straight to the ones that can start with the next byte, keeping their order. With `behind`,
 /// they are those of a lookbehind, chosen by the byte they must end with.
-priv fn emit_switch(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut b: Builder, t: Ast, off: u64, len: u64, behind: bool) fails { BadPattern } {
+priv fn emit_switch(
+    mut code: Vec<Inst>,
+    mut tables: Vec<u32>,
+    mut sets: Sets,
+    mut b: Builder,
+    t: Ast,
+    off: u64,
+    len: u64,
+    behind: bool
+) fails { BadPattern } {
     let table = tables.len()
     code.push(if behind { Inst.SwitchBack { table: table.to_u32() } } else { Inst.Switch { table: table.to_u32() } })
     for _ in 0..SWITCH_SIZE { tables.push(NONE) }
+
     let arms = Vec.new<u32>()
     let exits = Vec.new<u32>()
     let firsts = Vec.new<First>()
+
     for i in off..(off + len) {
         let f = if behind { last_of(t, sets, t.kids[i]) } else { first_of(t, sets, t.kids[i]) }
         firsts.push(if f.open { first_all() } else { f })
         arms.push(here(code))
-        if behind { emit_behind_arm(mut code, mut tables, mut sets, mut b, t, t.kids[i])? } else { emit_node(mut code, mut tables, mut sets, mut b, t, t.kids[i])? }
+        if behind {
+            emit_behind_arm(mut code, mut tables, mut sets, mut b, t, t.kids[i])?
+        } else {
+            emit_node(mut code, mut tables, mut sets, mut b, t, t.kids[i])?
+        }
         exits.push(emit(mut code, Inst.Fail))
     }
+
     let none = emit(mut code, Inst.Fail)
     // Bytes that allow the same arms share one chain of splits.
     let lists = Vec.new<Vec<u32>>()
     let starts = Vec.new<u32>()
+
     for byte in 0..SWITCH_SIZE {
         let list = Vec.new<u32>()
         for k in 0..len {
@@ -162,6 +201,7 @@ priv fn emit_switch(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, m
             let may = if byte < 128 { first_has(f, byte.to_u8()) } else if byte == 128 { f.wide } else { f.end }
             if may { list.push(arms[k]) }
         }
+
         let to = if list.len() == 0 {
             none
         } else if list.len() == 1 {
@@ -185,6 +225,7 @@ priv fn emit_switch(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, m
         }
         tables[table + byte] = to
     }
+
     let to = here(code)
     for e in exits { patch(mut code, e, Inst.Jump { to }) }
 }

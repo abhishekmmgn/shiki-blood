@@ -58,6 +58,7 @@ priv fn states_load(s: States, state: State, mut frames: Vec<Frame>, mut chain: 
         chain.push(at)
         at = s.keys[at].parent
     }
+
     let top = ABSENT
     for i in 0..chain.len() {
         let id = chain[chain.len() - 1u64 - i]
@@ -80,8 +81,16 @@ priv fn states_load(s: States, state: State, mut frames: Vec<Frame>, mut chain: 
 /// Intern the stack whose top is `top`.
 priv fn states_save(mut s: States, frames: Vec<Frame>, top: u32, mut chain: Vec<u32>) -> State {
     if s.keys.is_empty() {
-        s.keys.push(FrameKey { parent: 0u32, rule: 0u32, end_source: 0u32, name_scopes: 0u32, content_scopes: 0u32, captured_eol: false })
+        s.keys.push(FrameKey {
+            parent: 0u32,
+            rule: 0u32,
+            end_source: 0u32,
+            name_scopes: 0u32,
+            content_scopes: 0u32,
+            captured_eol: false
+        })
     }
+
     chain.clear()
     let at = top
     while at != ABSENT && frames[at].state == 0u32 {
@@ -89,6 +98,7 @@ priv fn states_save(mut s: States, frames: Vec<Frame>, top: u32, mut chain: Vec<
         at = frames[at].parent
     }
     let parent = if at == ABSENT { 0u32 } else { frames[at].state }
+
     for i in 0..chain.len() {
         let f = frames[chain[chain.len() - 1u64 - i]]
         let key = FrameKey {

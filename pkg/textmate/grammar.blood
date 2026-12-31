@@ -87,7 +87,13 @@ priv fn end_id<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u32, resolv
 }
 
 /// The patterns a rule contributes to the scanner of whatever includes it.
-priv fn collect_patterns<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u32, mut ids: Vec<u32>, mut rules: Vec<u32>) fails { PatternError } {
+priv fn collect_patterns<M: Matcher>(
+    mut cx: Context<M>,
+    mut g: Grammar,
+    rule: u32,
+    mut ids: Vec<u32>,
+    mut rules: Vec<u32>
+) fails { PatternError } {
     let kind = g.build.rules[rule].kind
     if kind is .Match | .BeginEnd | .BeginWhile {
         ids.push(source_id(mut cx, mut g, rule)?)
@@ -105,7 +111,13 @@ priv fn collect_patterns<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u
     }
 }
 
-priv fn collect_children<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u32, mut ids: Vec<u32>, mut rules: Vec<u32>) fails { PatternError } {
+priv fn collect_children<M: Matcher>(
+    mut cx: Context<M>,
+    mut g: Grammar,
+    rule: u32,
+    mut ids: Vec<u32>,
+    mut rules: Vec<u32>
+) fails { PatternError } {
     for i in 0..g.build.rules[rule].patterns.len() {
         let child = g.build.rules[rule].patterns[i]
         collect_patterns(mut cx, mut g, child, mut ids, mut rules)?
@@ -119,7 +131,12 @@ priv fn add_list<M: Matcher>(mut cx: Context<M>, mut g: Grammar, move ids: Vec<u
 }
 
 /// The scanner searched while `rule` is on top of the stack.
-priv fn rule_list<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u32, resolved: u32) -> u32 fails { PatternError } {
+priv fn rule_list<M: Matcher>(
+    mut cx: Context<M>,
+    mut g: Grammar,
+    rule: u32,
+    resolved: u32
+) -> u32 fails { PatternError } {
     let ends = g.build.rules[rule].kind is .BeginEnd
     let dynamic = ends && g.build.rules[rule].end_refs && resolved != ABSENT
     let key = (rule.to_u64() << 32u64) | resolved.to_u64()
@@ -128,22 +145,27 @@ priv fn rule_list<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u32, res
     } else if g.build.rules[rule].scanner != ABSENT {
         return g.build.rules[rule].scanner
     }
+
     let ids: Vec<u32> = []
     let rules: Vec<u32> = []
     let last = g.build.rules[rule].apply_end_last
+
     if ends && !last {
         ids.push(end_id(mut cx, mut g, rule, resolved)?)
         rules.push(END_MARK)
     }
+
     if g.build.rules[rule].kind is .Match {
         collect_patterns(mut cx, mut g, rule, mut ids, mut rules)?
     } else {
         collect_children(mut cx, mut g, rule, mut ids, mut rules)?
     }
+
     if ends && last {
         ids.push(end_id(mut cx, mut g, rule, resolved)?)
         rules.push(END_MARK)
     }
+
     let list = add_list(mut cx, mut g, move ids, move rules)
     if dynamic {
         g.resolved.insert(key, list)
@@ -154,7 +176,12 @@ priv fn rule_list<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u32, res
 }
 
 /// The scanner that decides whether a begin/while rule continues on a new line.
-priv fn while_list<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u32, resolved: u32) -> u32 fails { PatternError } {
+priv fn while_list<M: Matcher>(
+    mut cx: Context<M>,
+    mut g: Grammar,
+    rule: u32,
+    resolved: u32
+) -> u32 fails { PatternError } {
     let dynamic = g.build.rules[rule].end_refs && resolved != ABSENT
     let key = (rule.to_u64() << 32u64) | resolved.to_u64()
     if dynamic {
@@ -176,7 +203,17 @@ priv fn while_list<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u32, re
 }
 
 /// Search with a list; returns the rule of the winning pattern.
-priv fn search<M: Matcher>(mut cx: Context<M>, g: Grammar, list: u32, line: [u8], line_id: u64, pos: u64, allow_a: bool, allow_g: bool, mut caps: Vec<onig.Span>) -> Option<u32> {
+priv fn search<M: Matcher>(
+    mut cx: Context<M>,
+    g: Grammar,
+    list: u32,
+    line: [u8],
+    line_id: u64,
+    pos: u64,
+    allow_a: bool,
+    allow_g: bool,
+    mut caps: Vec<onig.Span>
+) -> Option<u32> {
     let found = cx.matcher.find(g.lists[list].scanner, line, line_id, pos, allow_a, allow_g, mut caps)
     let .Some(index) = found else { return .None }
     .Some(g.lists[list].rules[index])

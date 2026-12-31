@@ -20,6 +20,7 @@ const allStyles = [
   ['markup.strikethrough', 'strikethrough'], ['markup.underline', 'underline'], ['meta.embedded', 'underline'],
   ['punctuation.whitespace', 'underline'],
 ]
+
 const themes = {
   'vitesse-dark': await bundled('vitesse-dark'),
   'github-light': await bundled('github-light'),
@@ -27,13 +28,23 @@ const themes = {
   'odd-names': {
     name: 'odd "theme" <&\'`>',
     type: 'light',
-    colors: { 'editor.foreground': 'var(--fg)', 'editor.background': 'rgb(1, 2, 3)', 'terminal.ansiRed': 'red', 'terminal.ansiBlue': '#00f', 'other': 'blue' },
+    colors: {
+      'editor.foreground': 'var(--fg)',
+      'editor.background': 'rgb(1, 2, 3)',
+      'terminal.ansiRed': 'red',
+      'terminal.ansiBlue': '#00f',
+      'other': 'blue'
+    },
     tokenColors: [
-      ...allStyles.map(([scope, fontStyle], i) => ({ scope, settings: { fontStyle, foreground: ['#abc', '#abcd', 'var(--a)', '#12345678', 'tomato', '#dbd7caee'][i % 6] } })),
+      ...allStyles.map(([scope, fontStyle], i) => ({
+        scope,
+        settings: { fontStyle, foreground: ['#abc', '#abcd', 'var(--a)', '#12345678', 'tomato', '#dbd7caee'][i % 6] }
+      })),
       { scope: ',variable,support,', settings: { foreground: 'var(--a)', background: 'var(--b)' } },
       { scope: ['entity.other'], name: 'x' },
     ],
   },
+
   // global setting wins over fg/bg, `settings` key, colorReplacements, type neither dark nor light
   'global-first': {
     name: 'global-first',
@@ -42,14 +53,30 @@ const themes = {
     colorReplacements: { '#aabbcc': '#123456', '#fedcba': 'var(--z)' },
     settings: [
       { settings: { foreground: '#AABBCC80', background: '#fedcba' } },
-      ...allStyles.map(([scope, fontStyle], i) => ({ scope, settings: { fontStyle, foreground: ['#AABBCC', '#0f03', '#777', '#76543210', '#ff00ff01', '#8a8a8a7f'][i % 6] } })),
+      ...allStyles.map(([scope, fontStyle], i) => ({
+        scope,
+        settings: { fontStyle, foreground: ['#AABBCC', '#0f03', '#777', '#76543210', '#ff00ff01', '#8a8a8a7f'][i % 6] }
+      })),
       { scope: 'source', settings: { fontStyle: '' } },
     ],
   },
+
   // nothing at all: every fallback
   'bare': { name: 'bare', tokenColors: [] },
-  'bare-light': { name: 'bare-light', type: 'light', settings: [{ scope: 'keyword', settings: { foreground: '#123' } }] },
-  'named-global': { name: 'named-global', colors: { 'editor.background': '#000000' }, tokenColors: [{ name: 'n', settings: { foreground: '#222222' } }, { scope: '', settings: { foreground: '#333333' } }] },
+  'bare-light': {
+    name: 'bare-light',
+    type: 'light',
+    settings: [{ scope: 'keyword', settings: { foreground: '#123' } }]
+  },
+  'named-global': {
+    name: 'named-global',
+    colors: { 'editor.background': '#000000' },
+    tokenColors: [
+      { name: 'n', settings: { foreground: '#222222' } },
+      { scope: '', settings: { foreground: '#333333' } }
+    ]
+  },
+
   // every token underlined or struck through, so some whitespace must not merge
   'decorated': { name: 'decorated', tokenColors: [
     { scope: ['source', 'text'], settings: { fontStyle: 'underline' } },
@@ -63,7 +90,8 @@ const themes = {
 const themeJson = Object.fromEntries(Object.entries(themes).map(([k, v]) => [k, JSON.stringify(v)]))
 const names = Object.fromEntries(Object.entries(themes).map(([k, v]) => [k, v.name]))
 
-const splitScope = s => typeof s === 'string' ? s.replace(/^,+/, '').replace(/,+$/, '').split(',') : Array.isArray(s) ? s : ['']
+const splitScope = s => typeof s === 'string' ? s.replace(/^,+/, '').replace(/,+$/, '').split(',') :
+  Array.isArray(s) ? s : ['']
 const normalized = Object.entries(themes).map(([key, raw]) => {
   const t = normalizeTheme(clone(raw))
   return {
@@ -93,7 +121,10 @@ await highlighter.loadLanguage({
   ],
   repository: {},
 })
-const spaces = ['\t', '\v', '\f', '\r', ' ', '\x85', '\xa0', '\u1680', '\u180e', '\u2000', '\u2005', '\u200a', '\u200b', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff']
+const spaces = [
+  '\t', '\v', '\f', '\r', ' ', '\x85', '\xa0', '\u1680', '\u180e', '\u2000', '\u2005', '\u200a', '\u200b', '\u2028',
+  '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff'
+]
 
 const basic = {
   spaces: [`${spaces.map(c => `a${c}b`).join('\n')}\n${spaces.join('')}x\nx${spaces.join('')}`, 'spaces'],
@@ -117,14 +148,27 @@ const basic = {
   plainEmpty: ['', 'text'],
   plainNewline: ['x\n', 'text'],
 }
+
 const inputs = []
 for (const [name, [code, lang]] of Object.entries(basic)) {
   for (const theme of Object.keys(themes))
     inputs.push({ name, code, lang, theme })
 }
+
 // Real files from the shared corpus, small ones, for the two themes in scope.
 const corpus = `${process.env.SHIKI_REF}/corpus`
-const extension = { css: 'css', go: 'go', html: 'html', javascript: 'js', json: 'json', python: 'py', rust: 'rs', shellscript: 'sh', tsx: 'tsx', typescript: 'ts' }
+const extension = {
+  css: 'css',
+  go: 'go',
+  html: 'html',
+  javascript: 'js',
+  json: 'json',
+  python: 'py',
+  rust: 'rs',
+  shellscript: 'sh',
+  tsx: 'tsx',
+  typescript: 'ts'
+}
 for (const [lang, ext] of Object.entries(extension)) {
   for (const name of [`sample.${ext}`, `edge-unicode.${ext}`, `edge-crlf.${ext}`, `edge-tabs-blank-lines.${ext}`]) {
     if (!existsSync(`${corpus}/${lang}/${name}`))
@@ -136,7 +180,10 @@ for (const [lang, ext] of Object.entries(extension)) {
 }
 
 // A leading byte order mark stays in the source.
-for (const [name, code, lang] of [['bom', '\ufeffconst x = 1\nconst y = 2\n', 'typescript'], ['bomText', '\ufeff# t\n', 'text'], ['bomOnly', '\ufeff', 'typescript'], ['bomSpace', '\ufeff  x\n\ufeff', 'python']]) {
+for (const [name, code, lang] of [
+  ['bom', '\ufeffconst x = 1\nconst y = 2\n', 'typescript'], ['bomText', '\ufeff# t\n', 'text'],
+  ['bomOnly', '\ufeff', 'typescript'], ['bomSpace', '\ufeff  x\n\ufeff', 'python']
+]) {
   for (const theme of Object.keys(themes))
     inputs.push({ name, code, lang, theme })
 }
@@ -148,7 +195,12 @@ for (const [name, [code, lang]] of Object.entries(basic))
   const t = normalizeTheme(false)
   normalized.push({
     theme: '', name: t.name ?? '', dark: t.type === 'dark', fg: t.fg, bg: t.bg,
-    settings: t.settings.map(s => ({ scopes: splitScope(s.scope), fontStyle: s.settings.fontStyle ?? null, foreground: s.settings.foreground ?? null, background: s.settings.background ?? null })),
+    settings: t.settings.map(s => ({
+      scopes: splitScope(s.scope),
+      fontStyle: s.settings.fontStyle ?? null,
+      foreground: s.settings.foreground ?? null,
+      background: s.settings.background ?? null
+    })),
     replacements: Object.entries(t.colorReplacements),
   })
 }
@@ -161,6 +213,7 @@ for (const { name, code, lang, theme } of inputs) {
   const ansi = await codeToANSIFromHighlighter(highlighter, code, lang, id)
   let colors = []
   let lines = []
+
   const plain = lang === 'text'
   if (!plain) {
     const { theme: reg, colorMap } = highlighter.setTheme(id)
@@ -192,6 +245,7 @@ for (let alpha = 0; alpha < 256; alpha++) {
     }
   }
 }
+
 let seed = 12345
 const random = n => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0, (seed >>> 8) % n)
 const digits = '0123456789abcdefABCDEF'
@@ -204,6 +258,7 @@ for (let i = 0; i < 3000; i++) {
 }
 for (const c of ['var(--fg)', 'red', 'rgb(1, 2, 3)', '#00000001', '', '#', 'tomato'])
   hex.push([c, true], [c, false])
+
 const hexCases = hex.map(([color, dark]) => {
   const applied = hexApplyAlpha(color, dark ? 'dark' : 'light')
   const open = ansis.hex(applied)('x').split('x')[0]
@@ -215,7 +270,8 @@ const numbers = []
 const view = new DataView(new ArrayBuffer(8))
 const bits = (x) => { view.setFloat64(0, x); return view.getBigUint64(0).toString() }
 const push = x => numbers.push([bits(x), x.toString(16)])
-for (const x of [0, 1, 15, 16, 255, 254.99999999999997, 255.00000000000003, 0.1, 0.5, 1e-7, 1e-300, 5e-324, 2 ** 52 + 0.5, 2 ** 53 - 1, Number.NaN]) push(x)
+for (const x of [0, 1, 15, 16, 255, 254.99999999999997, 255.00000000000003, 0.1, 0.5, 1e-7, 1e-300, 5e-324,
+  2 ** 52 + 0.5, 2 ** 53 - 1, Number.NaN]) push(x)
 for (let i = 0; i < 2000; i++)
   push(random(256) * (random(256) / 255) + (i % 2 ? 255 * (1 - random(256) / 255) : 0))
 for (let i = 0; i < 500; i++)
@@ -247,11 +303,20 @@ function original(args) {
     bad: badLang ? 'lang' : files.some(f => typeof f !== 'string') ? 'file' : null,
   }
 }
-const words = ['--theme', '--lang', '--format', '--list-themes', '--list-langs', '--listThemes', '--help', '--version', '-h', '-v', '-hv', '-x', '--', '-', '--no-theme', '--no-lang', '--no-help', '--no-list-langs', '--theme=github-light', '--theme=', '--lang=ts', '--lang=', '--format=html', '--help=false', '--help=true', '--version=', '--list-themes=x', '-h=false', '--unknown', '--unknown=1', '---theme', '-theme', 'a.ts', 'b.py', 'html', 'ansi', 'true', 'false', '', 'vitesse-dark']
+
+const words = [
+  '--theme', '--lang', '--format', '--list-themes', '--list-langs', '--listThemes', '--help', '--version', '-h', '-v',
+  '-hv', '-x', '--', '-', '--no-theme', '--no-lang', '--no-help', '--no-list-langs', '--theme=github-light', '--theme=',
+  '--lang=ts', '--lang=', '--format=html', '--help=false', '--help=true', '--version=', '--list-themes=x', '-h=false',
+  '--unknown', '--unknown=1', '---theme', '-theme', 'a.ts', 'b.py', 'html', 'ansi', 'true', 'false', '', 'vitesse-dark'
+]
+
 const cliCases = [
-  [], ['a.ts'], ['--theme', 'github-light', 'a.ts'], ['--lang=python', '--format=html', 'a', 'b'], ['--format', 'html', 'x.rs'],
+  [], ['a.ts'], ['--theme', 'github-light', 'a.ts'], ['--lang=python', '--format=html', 'a', 'b'],
+  ['--format', 'html', 'x.rs'],
   ['--list-themes'], ['--list-langs'], ['--help'], ['--version'],
 ].map(a => [a, original(a)])
+
 for (let i = 0; i < 4000; i++) {
   const args = Array.from({ length: 1 + random(5) }, () => words[random(words.length)])
   try {
@@ -261,14 +326,23 @@ for (let i = 0; i < 4000; i++) {
 }
 
 // Values the parser turns into numbers, on their own and mixed into the words above.
-const numeric = ['0', '00', '007', '7', '123', '0x0', '0X1f', '0b0', '0o7', '0b2', '   ', ' 12 ', '\t', '\u00a0', '\ufeff0', '0.0', '.0', '.', '0.', '1.', '.5', '+0', '-0', '-1', '+', '0e5', '1e3', '1e999', '1e-999', 'Infinity', 'inf', 'nan', 'NaN', '1_000', '0x', '1 2', '5px']
+const numeric = [
+  '0', '00', '007', '7', '123', '0x0', '0X1f', '0b0', '0o7', '0b2', '   ', ' 12 ', '\t', '\u00a0', '\ufeff0', '0.0',
+  '.0', '.', '0.', '1.', '.5', '+0', '-0', '-1', '+', '0e5', '1e3', '1e999', '1e-999', 'Infinity', 'inf', 'nan', 'NaN',
+  '1_000', '0x', '1 2', '5px'
+]
 for (const value of numeric) {
-  for (const option of ['--theme', '--lang', '--format', '--list-themes', '--list-langs', '--listThemes', '--help', '-v']) {
+  for (const option of [
+    '--theme', '--lang', '--format', '--list-themes', '--list-langs', '--listThemes', '--help', '-v'
+  ]) {
     for (const args of [[option, value, 'a.ts'], [`${option}=${value}`, 'a.ts']])
       cliCases.push([args, original(args)])
   }
 }
-for (const args of [['--no-theme'], ['--theme'], ['--theme', ''], ['--theme', 'a', '--theme', 'b'], ['--no-theme', '--theme', 'github-light'], ['--theme', '--no-theme'], ['--lang', '0', '--lang', '0']])
+for (const args of [
+  ['--no-theme'], ['--theme'], ['--theme', ''], ['--theme', 'a', '--theme', 'b'],
+  ['--no-theme', '--theme', 'github-light'], ['--theme', '--no-theme'], ['--lang', '0', '--lang', '0']
+])
   cliCases.push([args, original(args)])
 const mixed = [...words, ...numeric]
 for (let i = 0; i < 2000; i++) {
@@ -279,5 +353,16 @@ for (let i = 0; i < 2000; i++) {
   catch {}
 }
 
-writeFileSync(new URL('./cases.json', import.meta.url), JSON.stringify({ themes: themeJson, normalized, cases, hex: hexCases, numbers, cli: cliCases }))
-console.log({ themes: normalized.length, cases: cases.length, hex: hexCases.length, numbers: numbers.length, cli: cliCases.length })
+writeFileSync(
+  new URL('./cases.json', import.meta.url),
+  JSON.stringify({ themes: themeJson, normalized, cases, hex: hexCases, numbers, cli: cliCases })
+)
+console.log(
+  {
+    themes: normalized.length,
+    cases: cases.length,
+    hex: hexCases.length,
+    numbers: numbers.length,
+    cli: cliCases.length
+  }
+)

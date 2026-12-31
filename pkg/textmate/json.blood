@@ -48,7 +48,9 @@ priv fn json_surrogate(src: [u8], mut at: u64) -> u32 fails { GrammarError } {
     let v = json_hex(src, mut at)?
     if v >= 56320u32 && v < 57344u32 { fail GrammarError { at, why: "unpaired surrogate" } }
     if v < 55296u32 || v >= 56320u32 { return v }
-    if at + 2u64 > src.len() || src[at] != '\\' || src[at + 1u64] != 'u' { fail GrammarError { at, why: "unpaired surrogate" } }
+    if at + 2u64 > src.len() || src[at] != '\\' || src[at + 1u64] != 'u' {
+        fail GrammarError { at, why: "unpaired surrogate" }
+    }
     at += 2
     let low = json_hex(src, mut at)?
     if low < 56320u32 || low >= 57344u32 { fail GrammarError { at, why: "unpaired surrogate" } }
@@ -87,10 +89,13 @@ priv fn json_string(src: [u8], mut at: u64) -> str fails { GrammarError } {
     while at < src.len() && src[at] != '"' && src[at] != '\\' && src[at] >= ' ' { at += 1 }
     if at >= src.len() { fail GrammarError { at, why: "unterminated string" } }
     if src[at] == '"' {
-        let s = std.text.from_utf8_slice(src[from..at]) catch { _ => fail GrammarError { at: from, why: "invalid UTF-8" } }
+        let s = std.text.from_utf8_slice(src[from..at]) catch {
+            _ => fail GrammarError { at: from, why: "invalid UTF-8" }
+        }
         at += 1
         return s
     }
+
     let out: Vec<u8> = src[from..at].to_vec()
     while at < src.len() && src[at] != '"' {
         if src[at] == '\\' {
@@ -151,16 +156,23 @@ priv fn json_skip(src: [u8], mut at: u64) -> bool fails { GrammarError } {
     let c = json_peek(src, mut at)
     if c == '"' { return !json_string(src, mut at)?.is_empty() }
     if c != '{' && c != '[' { return json_scalar(src, mut at)? }
+
     // Not recursive, so deep nesting cannot exhaust the stack.
     let open: Vec<u8> = []
     open.push(c)
     at += 1
+
     while !open.is_empty() {
-        let more = if open[open.len() - 1u64] == '{' { json_key(src, mut at)?.is_some() } else { json_item(src, mut at)? }
+        let more = if open[open.len() - 1u64] == '{' {
+            json_key(src, mut at)?.is_some()
+        } else {
+            json_item(src, mut at)?
+        }
         if !more {
             open.truncate(open.len() - 1u64)
             continue
         }
+
         let next = json_peek(src, mut at)
         if next == '{' || next == '[' {
             open.push(next)

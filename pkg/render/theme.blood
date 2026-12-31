@@ -13,14 +13,17 @@ pub fn theme_from_json(json: [u8]) -> Theme fails { std.json.Bad } {
     if kind == "" {
         kind = DEFAULT_THEME_TYPE.clone()
     }
+
     let replacements: Vec<Replacement> = []
     if root.get_view("colorReplacements") is .Some(object) {
         add_replacements(mut replacements, object)
     }
+
     let list = settings_list(root)
     let entries: Vec<textmate.ThemeSetting> = []
     let fg = string_field(root, "fg")
     let bg = string_field(root, "bg")
+
     if fg == "" || bg == "" {
         if global_setting(list) is .Some(index) {
             let found = entry_at(list, index)
@@ -33,6 +36,7 @@ pub fn theme_from_json(json: [u8]) -> Theme fails { std.json.Bad } {
         if fg == "" { fg = if light { "#333333" } else { "#bbbbbb" } }
         if bg == "" { bg = if light { "#fffffe" } else { "#1e1e1e" } }
     }
+
     if !starts_with_global_entry(list) {
         entries.push(textmate.ThemeSetting {
             scopes: [""],
@@ -41,12 +45,15 @@ pub fn theme_from_json(json: [u8]) -> Theme fails { std.json.Bad } {
             background: .Some(bg.clone()),
         })
     }
+
     read_entries(mut entries, list)
+
     let made = Made { count: 0, names: [], hexes: [] }
     for i in 0..entries.len() {
         replace_in_entry(mut entries[i], mut made, mut replacements)
     }
     replace_editor_colors(root, mut made, mut replacements)
+
     Theme {
         name: string_field(root, "name"),
         dark: kind == "dark",

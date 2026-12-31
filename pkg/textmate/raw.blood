@@ -202,6 +202,7 @@ priv fn parse_grammar(mut s: RawStore, src: [u8], mut at: u64) fails { GrammarEr
     let g: RawGrammar = RawGrammar {}
     let patterns: Vec<u32> = []
     let repo = ABSENT
+
     while json_key(src, mut at)? is .Some(key) {
         match key {
             "scopeName" => { g.scope_name = json_text(src, mut at)? }
@@ -220,6 +221,7 @@ priv fn parse_grammar(mut s: RawStore, src: [u8], mut at: u64) fails { GrammarEr
             _ => { let _ = json_skip(src, mut at)? }
         }
     }
+
     if g.scope_name.is_empty() { fail GrammarError { at, why: "grammar has no scopeName" } }
     if s.by_scope.contains(g.scope_name) { return }
     if repo == ABSENT {
@@ -227,8 +229,18 @@ priv fn parse_grammar(mut s: RawStore, src: [u8], mut at: u64) fails { GrammarEr
         repo = (s.repos.len() - 1u64).to_u32()
     }
     g.repo = repo
-    g.self_rule = raw_add_rule(mut s, RawRule { name: g.scope_name.clone(), has_patterns: true, patterns: patterns.clone() })
-    g.whole_rule = raw_add_rule(mut s, RawRule { name: g.name.clone(), has_patterns: true, patterns: move patterns, repo })
+    g.self_rule = raw_add_rule(mut s, RawRule {
+        name: g.scope_name.clone(),
+        has_patterns: true,
+        patterns: patterns.clone()
+    })
+    g.whole_rule = raw_add_rule(mut s, RawRule {
+        name: g.name.clone(),
+        has_patterns: true,
+        patterns: move patterns,
+        repo
+    })
+
     let index = s.grammars.len().to_u32()
     s.by_scope.insert(g.scope_name.clone(), index)
     s.grammars.push(move g)

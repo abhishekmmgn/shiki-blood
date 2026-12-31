@@ -146,6 +146,7 @@ pub fn Theme.new(fg: str, bg: str, settings: Vec<ThemeSetting>) -> Theme {
         elements: [],
         parents: move parents,
     }
+
     let style: i64 = 0
     let default_fg = "#000000"
     let default_bg = "#ffffff"
@@ -156,10 +157,12 @@ pub fn Theme.new(fg: str, bg: str, settings: Vec<ThemeSetting>) -> Theme {
         if !rules[first].bg.is_empty() { default_bg = rules[first].bg.clone() }
         first += 1
     }
+
     t.default_style = style
     t.default_fg = theme_color_id(mut t, default_fg)
     t.default_bg = theme_color_id(mut t, default_bg)
     t.elements.push(TrieElement { main: TrieRule { depth: 0u32, parents: 0u32, font_style: -1, fg: 0u32, bg: 0u32 } })
+
     for i in first..rules.len() {
         let fg_id = theme_color_id(mut t, rules[i].fg)
         let bg_id = theme_color_id(mut t, rules[i].bg)
@@ -171,6 +174,7 @@ pub fn Theme.new(fg: str, bg: str, settings: Vec<ThemeSetting>) -> Theme {
         let rule = TrieRule { depth: 0u32, parents: list, font_style: rules[i].font_style, fg: fg_id, bg: bg_id }
         theme_insert(mut t, 0u64, rules[i].scope, rule)
     }
+
     t
 }
 
@@ -216,6 +220,7 @@ priv fn theme_insert_here(mut t: Theme, at: u64, rule: TrieRule) {
             return
         }
     }
+
     let main = t.elements[at].main
     let added = rule
     if added.font_style == -1 { added.font_style = main.font_style }

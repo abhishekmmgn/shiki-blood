@@ -93,6 +93,7 @@ priv fn positive_to_hex(x: f64) -> str {
     let delta = 0.5 * (std.f64.from_bits(std.f64.to_bits(x) + 1u64) - x)
     let smallest = std.f64.from_bits(1u64)
     if delta < smallest { delta = smallest }
+
     let digits: Vec<u64> = []
     if fraction >= delta {
         loop {
@@ -109,6 +110,7 @@ priv fn positive_to_hex(x: f64) -> str {
             if fraction < delta { break }
         }
     }
+
     let out = std.text.fmt_hex_u64(small_u64(integer), 1)
     if digits.len() > 0 {
         let tail = std.bytes.Bytes.new()

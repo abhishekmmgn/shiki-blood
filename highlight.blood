@@ -31,29 +31,51 @@ pub fn Highlighter.new(lang: str, theme_name: str) -> Highlighter fails { SetupE
         let .Some(theme_json) = grammars.theme(theme_name) else { fail .UnknownTheme }
         render.theme_from_json(theme_json) catch { std.json.Bad { .. } => fail .BadData }
     }
+
     let registry = textmate.Registry.new(theme.fg, theme.bg, theme.settings)
     let grammar: Option<u64> = .None
+
     if grammars.resolve(lang) is .Some(name) {
         for json in grammars.sources(name) {
             registry.add_grammar(json) catch { textmate.GrammarError { .. } => fail .BadData }
         }
         grammar = registry.grammar(name)
     }
+
     let html = render.HtmlStyles.new(theme, registry.colors().view_of())
     let ansi = render.AnsiStyles.new(theme, registry.colors().view_of())
-    Highlighter { registry: move registry, grammar, html: move html, ansi: move ansi, lines: [], tokens: [], retain_limit: RETAIN_LIMIT }
+    Highlighter {
+        registry: move registry,
+        grammar,
+        html: move html,
+        ansi: move ansi,
+        lines: [],
+        tokens: [],
+        retain_limit: RETAIN_LIMIT
+    }
 }
 
 /// Append the highlighted form of `src`, which must be valid UTF-8.
-pub fn Highlighter.write(mut h: Highlighter, src: [u8], as_html: bool, mut out: std.bytes.Bytes) fails { textmate.PatternError } {
+pub fn Highlighter.write(
+    mut h: Highlighter,
+    src: [u8],
+    as_html: bool,
+    mut out: std.bytes.Bytes
+) fails { textmate.PatternError } {
     render.split_lines_into(src, mut h.lines)
     let .Some(grammar) = h.grammar else {
-        if as_html { render.write_plain_html(mut out, src, h.lines, h.html) } else { render.write_plain_ansi(mut out, src, h.lines, h.ansi) }
+        if as_html {
+            render.write_plain_html(mut out, src, h.lines, h.html)
+        } else {
+            render.write_plain_ansi(mut out, src, h.lines, h.ansi)
+        }
         return
     }
     if h.registry.retained() > h.retain_limit { h.registry.trim() }
+
     let state = textmate.State.initial()
     h.tokens.clear()
+
     for i in 0..h.lines.len() {
         let lo = h.lines[i].lo.to_u64()
         let hi = h.lines[i].hi.to_u64()
@@ -61,7 +83,12 @@ pub fn Highlighter.write(mut h: Highlighter, src: [u8], as_html: bool, mut out: 
         if hi > lo { state = h.registry.append_line(grammar, src[lo..hi], state, mut h.tokens)? }
         h.lines[i].last = h.tokens.len().to_u32()
     }
-    if as_html { render.write_html(mut out, src, h.lines, h.tokens, h.html) } else { render.write_ansi(mut out, src, h.lines, h.tokens, h.ansi) }
+
+    if as_html {
+        render.write_html(mut out, src, h.lines, h.tokens, h.html)
+    } else {
+        render.write_ansi(mut out, src, h.lines, h.tokens, h.ansi)
+    }
 }
 
 test "highlights json" {

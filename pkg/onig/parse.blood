@@ -53,6 +53,7 @@ priv fn parse_cat(src: [u8], mut r: Reader, mut t: Ast, mut sets: Sets) -> u32 f
         let c = src[r.at]
         if c == '|' || c == ')' { break }
         if r.extended && skip_extended(src, mut r) { continue }
+
         if c == '(' && peek(src, r, 1) == '?' && option_end(src, r) == ')' {
             // `a(?i)b|c` means `a(?i:b|c)`: the option takes in every alternative that is left.
             let old = (r.fold, r.dot_all, r.extended)
@@ -64,6 +65,7 @@ priv fn parse_cat(src: [u8], mut r: Reader, mut t: Ast, mut sets: Sets) -> u32 f
             r.extended = old.2
             break
         }
+
         let atom = parse_atom(src, mut r, mut t, mut sets)?
         parts.push(parse_repeats(src, mut r, mut t, atom)?)
     }
@@ -118,10 +120,12 @@ priv fn parse_repeats(src: [u8], mut r: Reader, mut t: Ast, atom: u32) -> u32 fa
     while r.at < src.len() {
         if r.extended && skip_extended(src, mut r) { continue }
         let c = src[r.at]
+
         let min: u32 = 0
         let max: u32 = INF
         let braces = false
         let exact = false
+
         if c == '*' {
             r.at += 1
         } else if c == '+' {
@@ -143,6 +147,7 @@ priv fn parse_repeats(src: [u8], mut r: Reader, mut t: Ast, atom: u32) -> u32 fa
         } else {
             return node
         }
+
         let mode = GREEDY
         if peek(src, r, 0) == '?' {
             r.at += 1
@@ -159,6 +164,7 @@ priv fn parse_repeats(src: [u8], mut r: Reader, mut t: Ast, atom: u32) -> u32 fa
             r.at += 1
             mode = POSSESSIVE
         }
+
         if min > max { fail bad(r, "repeat bounds out of order") }
         stacked += 1
         if stacked > MAX_STACKED { fail bad(r, "too many repeats of repeats") }
@@ -173,6 +179,7 @@ priv fn read_braces(src: [u8], mut r: Reader) -> Option<Width> {
     let min: Option<u32> = .None
     let max: Option<u32> = .None
     let comma = false
+
     while i < src.len() && src[i] != '}' {
         let c = src[i]
         if c == ',' && !comma {
@@ -187,6 +194,7 @@ priv fn read_braces(src: [u8], mut r: Reader) -> Option<Width> {
         }
         i += 1
     }
+
     if i >= src.len() || (min.is_none() && max.is_none()) { return .None }
     r.at = i + 1
     let lo = min ?? 0
@@ -281,19 +289,23 @@ priv fn parse_group(src: [u8], mut r: Reader, mut t: Ast, mut sets: Sets) -> u32
         r.at += 1
         return ast_add(mut t, Node.Empty)
     }
+
     if looking_at(src, r, "(?=") { return look(src, mut r, mut t, mut sets, 3, false, false)? }
     if looking_at(src, r, "(?!") { return look(src, mut r, mut t, mut sets, 3, false, true)? }
     if looking_at(src, r, "(?<=") { return look(src, mut r, mut t, mut sets, 4, true, false)? }
     if looking_at(src, r, "(?<!") { return look(src, mut r, mut t, mut sets, 4, true, true)? }
+
     if looking_at(src, r, "(?>") {
         r.at += 3
         let kid = body(src, mut r, mut t, mut sets)?
         return ast_add(mut t, Node.Atomic { kid })
     }
+
     if looking_at(src, r, "(?:") {
         r.at += 3
         return body(src, mut r, mut t, mut sets)?
     }
+
     if looking_at(src, r, "(?<") {
         r.at += 3
         let name = read_name(src, mut r)?
@@ -303,6 +315,7 @@ priv fn parse_group(src: [u8], mut r: Reader, mut t: Ast, mut sets: Sets) -> u32
         let kid = body(src, mut r, mut t, mut sets)?
         return ast_add(mut t, Node.Group { n, kid })
     }
+
     if looking_at(src, r, "(?") {
         if option_end(src, r) != ':' { fail bad(r, "unsupported group") }
         let old = (r.fold, r.dot_all, r.extended)
@@ -315,6 +328,7 @@ priv fn parse_group(src: [u8], mut r: Reader, mut t: Ast, mut sets: Sets) -> u32
         close(src, mut r)?
         return kid
     }
+
     r.at += 1
     t.groups += 1
     let n = t.groups
@@ -334,7 +348,15 @@ priv fn body(src: [u8], mut r: Reader, mut t: Ast, mut sets: Sets) -> u32 fails 
     kid
 }
 
-priv fn look(src: [u8], mut r: Reader, mut t: Ast, mut sets: Sets, skip: u64, behind: bool, neg: bool) -> u32 fails { BadPattern } {
+priv fn look(
+    src: [u8],
+    mut r: Reader,
+    mut t: Ast,
+    mut sets: Sets,
+    skip: u64,
+    behind: bool,
+    neg: bool
+) -> u32 fails { BadPattern } {
     r.at += skip
     let kid = body(src, mut r, mut t, mut sets)?
     ast_add(mut t, Node.Look { kid, behind, neg })

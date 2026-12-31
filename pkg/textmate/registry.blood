@@ -15,7 +15,12 @@ pub fn Registry.new(fg: str, bg: str, settings: Vec<ThemeSetting>) -> Registry<O
 }
 
 /// A registry over another `Matcher`.
-pub fn Registry.with_matcher<M: Matcher>(move matcher: M, fg: str, bg: str, settings: Vec<ThemeSetting>) -> Registry<M> {
+pub fn Registry.with_matcher<M: Matcher>(
+    move matcher: M,
+    fg: str,
+    bg: str,
+    settings: Vec<ThemeSetting>
+) -> Registry<M> {
     Registry {
         cx: Context { matcher: move matcher, theme: Theme.new(fg, bg, settings) },
         grammars: [],
@@ -58,7 +63,9 @@ pub fn Registry.trim<M: Matcher>(mut r: Registry<M>) {
     }
 }
 
-priv fn closed_grammar(raw_index: u32) -> Grammar { Grammar { build: Build { compiler: Compiler {}, rules: [] }, raw_index } }
+priv fn closed_grammar(raw_index: u32) -> Grammar {
+    Grammar { build: Build { compiler: Compiler {}, rules: [] }, raw_index }
+}
 
 /// Switch theme. States returned before the switch must not be used again.
 pub fn Registry.set_theme<M>(mut r: Registry<M>, fg: str, bg: str, settings: Vec<ThemeSetting>) {
@@ -126,11 +133,13 @@ priv fn prepare<M>(mut cx: Context<M>, mut g: Grammar) {
     let root = Desc { instance, raw: cx.raw.grammars[raw_index].self_rule }
     let env = g.build.compiler.instances[instance].env
     g.root_rule = compile_rule(mut g.build, cx.raw, mut cx.scopes, root, env)
+
     for i in 0..cx.raw.grammars[raw_index].injection_rules.len() {
         let selector = cx.raw.grammars[raw_index].injection_selectors[i].clone()
         let desc = Desc { instance, raw: cx.raw.grammars[raw_index].injection_rules[i] }
         add_injection(mut cx, mut g, selector, desc)
     }
+
     for other in injectors(cx.raw, cx.raw.grammars[raw_index].scope_name) {
         let scope_name = cx.raw.grammars[other].scope_name.clone()
         let selector = cx.raw.grammars[other].injection_selector.clone()
@@ -138,6 +147,7 @@ priv fn prepare<M>(mut cx: Context<M>, mut g: Grammar) {
             add_injection(mut cx, mut g, selector, Desc { instance: found, raw: cx.raw.grammars[other].whole_rule })
         }
     }
+
     // Stable, so equal priorities keep their order.
     for i in 1..g.injections.len() {
         let j = i
@@ -146,6 +156,7 @@ priv fn prepare<M>(mut cx: Context<M>, mut g: Grammar) {
             j -= 1
         }
     }
+
     compile_balanced(cx.raw, mut g)
     g.ready = true
 }
@@ -184,23 +195,32 @@ priv fn initial_frame<M>(mut cx: Context<M>, g: Grammar) -> u32 {
     })
 }
 
-priv fn run_line<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], state: State, mut out: Vec<LineToken>) -> State fails { PatternError } {
+priv fn run_line<M: Matcher>(
+    mut cx: Context<M>,
+    mut g: Grammar,
+    line: [u8],
+    state: State,
+    mut out: Vec<LineToken>
+) -> State fails { PatternError } {
     if !g.ready { prepare(mut cx, mut g) }
     let top = if state.is_initial() {
         initial_frame(mut cx, g)
     } else {
         states_load(cx.states, state, mut cx.frames, mut cx.chain)
     }
+
     let text = std.mem.replace(mut cx.line, Vec.new<u8>())
     text.clear()
     text.push_bytes(line)
     text.push('\n')
+
     cx.tokens.clear()
     cx.local.clear()
     cx.last_end = 0
     cx.line_count += 1
     cx.depth = 0
     let start = LineStart { top, pos: 0u64, anchor: 18_446_744_073_709_551_615u64, is_first: state.is_initial() }
+
     let end = tokenize_string(mut cx, mut g, text, cx.line_count, start, true)?
     finish_tokens(mut cx, mut g, end, text.len())
     out.append_copy(cx.tokens)
@@ -211,12 +231,24 @@ priv fn run_line<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], sta
 /// Tokenize `line` (without its line ending) after `state`, replacing the contents of `out`.
 ///
 /// Shiki does not call this for an empty line: it emits no tokens and keeps the state.
-pub fn Registry.tokenize_line<M: Matcher>(mut r: Registry<M>, grammar: u64, line: [u8], state: State, mut out: Vec<LineToken>) -> State fails { PatternError } {
+pub fn Registry.tokenize_line<M: Matcher>(
+    mut r: Registry<M>,
+    grammar: u64,
+    line: [u8],
+    state: State,
+    mut out: Vec<LineToken>
+) -> State fails { PatternError } {
     out.clear()
     run_line(mut r.cx, mut r.grammars[grammar], line, state, mut out)?
 }
 
 /// `tokenize_line`, but adding the tokens to the end of `out`, so one list can serve a whole file.
-pub fn Registry.append_line<M: Matcher>(mut r: Registry<M>, grammar: u64, line: [u8], state: State, mut out: Vec<LineToken>) -> State fails { PatternError } {
+pub fn Registry.append_line<M: Matcher>(
+    mut r: Registry<M>,
+    grammar: u64,
+    line: [u8],
+    state: State,
+    mut out: Vec<LineToken>
+) -> State fails { PatternError } {
     run_line(mut r.cx, mut r.grammars[grammar], line, state, mut out)?
 }

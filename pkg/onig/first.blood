@@ -44,6 +44,7 @@ priv fn first_of(t: Ast, sets: Sets, id: u32) -> First {
         Node.Empty => first_none(true)
         Node.Lit { off, len: _ } => first_byte(t.text[off.to_u64()])
         Node.One { set } => first_set(sets.all[set.to_u64()])
+
         Node.Cat { off, len } => {
             let f = first_none(true)
             for i in off.to_u64()..(off + len).to_u64() {
@@ -53,6 +54,7 @@ priv fn first_of(t: Ast, sets: Sets, id: u32) -> First {
             }
             f
         }
+
         Node.Alt { off, len } => {
             let f = first_none(false)
             for i in off.to_u64()..(off + len).to_u64() {
@@ -61,18 +63,22 @@ priv fn first_of(t: Ast, sets: Sets, id: u32) -> First {
             }
             f
         }
+
         Node.Rep { kid, min, max: _, mode: _ } => {
             let k = first_of(t, sets, kid)
             First { open: k.open || min == 0, ..k }
         }
+
         Node.Group { n: _, kid } => first_of(t, sets, kid)
         Node.Atomic { kid } => first_of(t, sets, kid)
+
         Node.Look { kid, behind, neg } => {
             if behind || neg { return first_none(true) }
             // A lookahead that must see a byte limits the match just as a consumed byte does.
             let k = first_of(t, sets, kid)
             if k.open { first_none(true) } else { k }
         }
+
         Node.Backref { n: _, fold: _ } => first_all()
         Node.Call { n: _ } => first_all()
         Node.At { place } => first_place(place)
@@ -120,13 +126,16 @@ priv fn needs_of(t: Ast, sets: Sets, id: u32, mut out: Vec<Bits>) {
                 if !f.wide { out.push(Bits { lo: f.lo, hi: f.hi }) }
             }
         }
+
         Node.One { set } => {
             let s = sets.all[set.to_u64()]
             if s.wide == WIDE_NONE { out.push(Bits { lo: s.lo, hi: s.hi }) }
         }
+
         Node.Cat { off, len } => {
             for i in off.to_u64()..(off + len).to_u64() { needs_of(t, sets, t.kids[i], mut out) }
         }
+
         Node.Alt { off, len } => {
             // Whichever arm matches, its rarest demand is met: together that is one demand on the line.
             let all = Bits { lo: 0, hi: 0 }
@@ -138,6 +147,7 @@ priv fn needs_of(t: Ast, sets: Sets, id: u32, mut out: Vec<Bits>) {
             }
             out.push(all)
         }
+
         Node.Rep { kid, min, max: _, mode: _ } => { if min > 0 { needs_of(t, sets, kid, mut out) } }
         Node.Group { n: _, kid } => needs_of(t, sets, kid, mut out)
         Node.Atomic { kid } => needs_of(t, sets, kid, mut out)
@@ -188,12 +198,20 @@ priv fn solid_of(t: Ast, sets: Sets, id: u32) -> First {
             }
             first_none(true)
         }
+
         Node.One { set } => {
             let f = first_set(sets.all[set.to_u64()])
             let gap = ascii_of(Table.Space).lo
             // With no blank in the set this byte settles it; with blanks only, pass over it; with both, anything can come.
-            if f.lo & gap == 0 { f } else if f.lo & ~gap == 0 && f.hi == 0 { First { lo: 0, hi: 0, wide: f.wide, end: false, open: true } } else { first_all() }
+            if f.lo & gap == 0 {
+                f
+            } else if f.lo & ~gap == 0 && f.hi == 0 {
+                First { lo: 0, hi: 0, wide: f.wide, end: false, open: true }
+            } else {
+                first_all()
+            }
         }
+
         Node.Cat { off, len } => {
             let f = first_none(true)
             for i in off.to_u64()..(off + len).to_u64() {
@@ -203,6 +221,7 @@ priv fn solid_of(t: Ast, sets: Sets, id: u32) -> First {
             }
             f
         }
+
         Node.Alt { off, len } => {
             let f = first_none(false)
             for i in off.to_u64()..(off + len).to_u64() {
@@ -211,17 +230,21 @@ priv fn solid_of(t: Ast, sets: Sets, id: u32) -> First {
             }
             f
         }
+
         Node.Rep { kid, min, max: _, mode: _ } => {
             let k = solid_of(t, sets, kid)
             First { open: k.open || min == 0, ..k }
         }
+
         Node.Group { n: _, kid } => solid_of(t, sets, kid)
         Node.Atomic { kid } => solid_of(t, sets, kid)
+
         Node.Look { kid, behind, neg } => {
             if behind || neg { return first_none(true) }
             let k = solid_of(t, sets, kid)
             if k.open { first_none(true) } else { k }
         }
+
         Node.At { place } => if first_place(place).open { first_none(true) } else { first_all() }
         _ => first_all()
     }
@@ -245,6 +268,7 @@ priv fn dot_start(t: Ast, id: u32) -> Start {
             }
             if min > 0 { dot_start(t, kid) } else { Start.Anywhere }
         }
+
         Node.Cat { off, len } => {
             let before = Lead.Nothing
             for i in off.to_u64()..(off + len).to_u64() {
@@ -258,6 +282,7 @@ priv fn dot_start(t: Ast, id: u32) -> Start {
             }
             Start.Anywhere
         }
+
         Node.Alt { off, len } => {
             let s = dot_start(t, t.kids[off.to_u64()])
             for i in off.to_u64()..(off + len).to_u64() {
@@ -265,6 +290,7 @@ priv fn dot_start(t: Ast, id: u32) -> Start {
             }
             s
         }
+
         Node.Group { n: _, kid } => dot_start(t, kid)
         Node.Atomic { kid } => dot_start(t, kid)
         _ => Start.Anywhere

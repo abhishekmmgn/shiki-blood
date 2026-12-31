@@ -13,12 +13,28 @@ const REF = process.env.SHIKI_REF ?? path.join(import.meta.dirname, '../referenc
 const HOME = os.homedir()
 const args = process.argv.slice(2)
 const opt = (name, fallback) => { const i = args.indexOf(name); return i < 0 ? fallback : args[i + 1] }
-const EXT = { typescript: 'ts', tsx: 'tsx', javascript: 'js', json: 'json', html: 'html', css: 'css', python: 'py', rust: 'rs', go: 'go', shellscript: 'sh' }
-const ROOTS = [`${HOME}/.bun/install/cache`, `${HOME}/.cargo/registry/src`, '/opt/homebrew/Cellar', '/opt/homebrew/Library/Homebrew', `${REF}/shiki/node_modules/.pnpm`, `${REF}/downloads`].filter(d => fs.existsSync(d))
+const EXT = {
+  typescript: 'ts',
+  tsx: 'tsx',
+  javascript: 'js',
+  json: 'json',
+  html: 'html',
+  css: 'css',
+  python: 'py',
+  rust: 'rs',
+  go: 'go',
+  shellscript: 'sh'
+}
+const ROOTS = [
+  `${HOME}/.bun/install/cache`, `${HOME}/.cargo/registry/src`, '/opt/homebrew/Cellar', '/opt/homebrew/Library/Homebrew',
+  `${REF}/shiki/node_modules/.pnpm`, `${REF}/downloads`
+].filter(d => fs.existsSync(d))
 
 function pick(lang, count, seed) {
   // `head` stops the search early; the sample is then drawn from what was found.
-  const found = execFileSync('/bin/sh', ['-c', `find "$@" -type f -name '*.${EXT[lang]}' -size +1k -size -60k 2>/dev/null | head -n 20000`, 'sh', ...ROOTS], { encoding: 'utf8', maxBuffer: 1e9 }).split('\n').filter(Boolean).sort()
+  const found = execFileSync('/bin/sh',
+    ['-c', `find "$@" -type f -name '*.${EXT[lang]}' -size +1k -size -60k 2>/dev/null | head -n 20000`, 'sh', ...ROOTS],
+    { encoding: 'utf8', maxBuffer: 1e9 }).split('\n').filter(Boolean).sort()
   let x = seed >>> 0 || 1
   const random = () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 2 ** 32 }
   const out = [], names = new Set()
@@ -45,8 +61,13 @@ async function child(bin, lang, count, seed) {
     bytes += Buffer.byteLength(code)
     const want = `${hl.codeToHtml(code, { lang, theme, tokenizeTimeLimit: 0 })}\n`
     let got
-    try { got = execFileSync(bin, [f, '--lang', lang, '--theme', theme, '--format', 'html'], { encoding: 'utf8', maxBuffer: 1e9, timeout: 60e3, stdio: ['ignore', 'pipe', 'pipe'] }) }
-    catch (e) { failures.push({ f, theme, why: `exit ${e.status ?? e.signal}: ${String(e.stderr).slice(0, 200)}` }); continue }
+    try {
+      got = execFileSync(bin, [f, '--lang', lang, '--theme', theme, '--format', 'html'],
+        { encoding: 'utf8', maxBuffer: 1e9, timeout: 60e3, stdio: ['ignore', 'pipe', 'pipe'] })
+    }
+    catch (e) {
+      failures.push({ f, theme, why: `exit ${e.status ?? e.signal}: ${String(e.stderr).slice(0, 200)}` }); continue
+    }
     if (got === want) continue
     const a = want.split('\n'), b = got.split('\n')
     const line = a.findIndex((l, n) => l !== b[n])
@@ -64,11 +85,19 @@ else {
   await Promise.all(Array.from({ length: Number(opt('--jobs', 4)) }, async () => {
     while (queue.length) {
       const lang = queue.shift()
-      const text = await new Promise((resolve, reject) => execFile(process.execPath, [fileURLToPath(import.meta.url), '--child', bin, lang, opt('--per-lang', '40'), opt('--seed', '1')], { encoding: 'utf8', maxBuffer: 1e9 }, (e, out, err) => e ? reject(new Error(`${lang}: ${err.slice(0, 500)}`)) : resolve(out)))
+      const text = await new Promise((resolve, reject) => execFile(process.execPath,
+        [fileURLToPath(import.meta.url), '--child', bin, lang, opt('--per-lang', '40'), opt('--seed', '1')],
+        { encoding: 'utf8', maxBuffer: 1e9 },
+        (e, out, err) => e ? reject(new Error(`${lang}: ${err.slice(0, 500)}`)) : resolve(out)))
       const r = JSON.parse(text)
       total += r.files; bad += r.failures.length
-      console.log(r.lang.padEnd(12), `${r.files - r.failures.length}/${r.files} files identical`.padEnd(26), `${(r.bytes / 1e3).toFixed(0)} KB`)
-      for (const x of r.failures.slice(0, 3)) console.log(`   ${x.f} (${x.theme}) ${x.why}${x.want ? `\n     want ${x.want}\n     got  ${x.got}` : ''}`)
+      console.log(
+        r.lang.padEnd(12),
+        `${r.files - r.failures.length}/${r.files} files identical`.padEnd(26),
+        `${(r.bytes / 1e3).toFixed(0)} KB`
+      )
+      for (const x of r.failures.slice(0, 3))
+        console.log(`   ${x.f} (${x.theme}) ${x.why}${x.want ? `\n     want ${x.want}\n     got  ${x.got}` : ''}`)
     }
   }))
   console.log(`total: ${total - bad}/${total} identical, seed ${opt('--seed', '1')}`)

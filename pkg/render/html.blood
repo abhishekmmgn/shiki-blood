@@ -20,6 +20,7 @@ pub fn HtmlStyles.new(theme: Theme, colors: [str]) -> HtmlStyles {
     head.push_str("\" tabindex=\"0\"><code>")
     let count = std.num.max<u64>(colors.len(), 1)
     let tags: Vec<std.bytes.Bytes> = Vec.with_capacity<std.bytes.Bytes>(count * 16)
+
     for c in 0..count {
         let color = theme.token_color(colors, c)
         for font_style in 0..16u64 {
@@ -30,7 +31,13 @@ pub fn HtmlStyles.new(theme: Theme, colors: [str]) -> HtmlStyles {
 }
 
 /// Appends `codeToHtml`'s output for tokenized lines.
-pub fn write_html(mut out: std.bytes.Bytes, src: [u8], lines: [Line], tokens: [textmate.LineToken], styles: HtmlStyles) {
+pub fn write_html(
+    mut out: std.bytes.Bytes,
+    src: [u8],
+    lines: [Line],
+    tokens: [textmate.LineToken],
+    styles: HtmlStyles
+) {
     out.push_bytes(styles.head.view_of())
     // The next byte of the source that needs escaping, so clean text is copied without a scan.
     let special = std.bytes.find_byte2(src, 0, src.len(), '&', '<')
@@ -72,8 +79,10 @@ priv fn write_line(
     let count = tokens.len()
     let last = count
     while last > 0 && tokens[last - 1].hi <= tokens[last - 1].lo { last -= 1 }
+
     let carrying = false
     let carry: u64 = 0
+
     for i in 0..last {
         let token = tokens[i]
         if token.hi <= token.lo { continue }
@@ -89,6 +98,7 @@ priv fn write_line(
             }
             continue
         }
+
         let from = lo
         if carrying {
             if plain {
@@ -100,6 +110,7 @@ priv fn write_line(
             }
             carrying = false
         }
+
         let color = token.foreground().to_u64()
         let color_index = if color < styles.colors { color } else { 0 }
         out.push_bytes(styles.tags[color_index * 16 + font_style.to_u64()].view_of())
@@ -152,6 +163,7 @@ priv fn span_tag(color: str, font_style: u32) -> std.bytes.Bytes {
     if color.len() > 0 { add_property(mut style, "color:$color") }
     if (font_style & 1u32) != 0u32 { add_property(mut style, "font-style:italic") }
     if (font_style & 2u32) != 0u32 { add_property(mut style, "font-weight:bold") }
+
     let underline = (font_style & 4u32) != 0u32
     let strike = (font_style & 8u32) != 0u32
     if underline && strike {
@@ -161,6 +173,7 @@ priv fn span_tag(color: str, font_style: u32) -> std.bytes.Bytes {
     } else if strike {
         add_property(mut style, "text-decoration:line-through")
     }
+
     let tag = std.bytes.Bytes.new()
     if style.len() == 0 {
         tag.push_str("<span>")

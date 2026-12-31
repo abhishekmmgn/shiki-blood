@@ -53,16 +53,19 @@ priv fn read_argument(mut parsed: Parsed, args: [str], mut i: u64) {
     let bytes: [u8] = arg
     let dashes: u64 = 0
     while dashes < bytes.len() && bytes[dashes] == '-' { dashes += 1 }
+
     if dashes == 0 {
         parsed.files.push(arg.clone())
         return
     }
+
     let tail: view str = arg[dashes..]
     if tail.starts_with("no-") {
         let name = "${arg[dashes + 3..]}"
         store(mut parsed, name, Slot { seen: true }, true)
         return
     }
+
     let eq = std.num.min<u64>(dashes + 1, bytes.len())
     while eq < bytes.len() && bytes[eq] != '=' { eq += 1 }
     let value: Option<str> = .None
@@ -73,12 +76,14 @@ priv fn read_argument(mut parsed: Parsed, args: [str], mut i: u64) {
         value = .Some(args[i].clone())
         i += 1
     }
+
     let name_end = std.num.min<u64>(eq, bytes.len())
     if dashes == 2 {
         let name = "${arg[dashes..name_end]}"
         assign(mut parsed, name, value)
         return
     }
+
     // `-abc` is `-a -b -c`, and only the last one takes the value.
     let at = dashes
     while at < name_end {
@@ -125,6 +130,7 @@ priv fn js_number(text: str) -> Option<bool> {
     let lo = bytes.len()
     let hi: u64 = 0
     let at: u64 = 0
+
     while at < bytes.len() {
         let b = bytes[at]
         let size = if b == ' ' || (b >= 9 && b <= 13) { 1 } else { wide_space_len(bytes[at..]) }
@@ -136,8 +142,10 @@ priv fn js_number(text: str) -> Option<bool> {
         at += 1
         hi = at
     }
+
     if lo >= hi { return .Some(true) }
     let number = bytes[lo..hi]
+
     if number.len() > 2 && number[0] == '0' {
         let radix: u8 = match number[1] | 32 {
             'x' => 16,
@@ -147,10 +155,12 @@ priv fn js_number(text: str) -> Option<bool> {
         }
         if radix > 0 { return radix_number(number[2..], radix) }
     }
+
     let first: u64 = if number[0] == '+' || number[0] == '-' { 1 } else { 0 }
     if first >= number.len() || !(number[first] == '.' || (number[first] >= '0' && number[first] <= '9')) {
         return .None
     }
+
     let trimmed: view str = text[lo..hi]
     let value = std.num.parse_f64(trimmed) catch { std.Malformed { .. } => return .None }
     // Infinity minus itself is NaN.
@@ -229,10 +239,12 @@ priv fn finish(move parsed: Parsed) -> CliOptions {
     let theme = "vitesse-dark"
     let lang: Option<str> = .None
     let bad: Option<str> = .None
+
     if theme_slot.seen {
         theme = ""
         if !theme_slot.many && theme_slot.text is .Some(text) { theme = text.clone() }
     }
+
     if lang_slot.many {
         bad = .Some("lang")
     } else if truthy(lang_slot) {
@@ -241,11 +253,13 @@ priv fn finish(move parsed: Parsed) -> CliOptions {
             .None => bad = .Some("lang"),
         }
     }
+
     if bad.is_none() && parsed.numbered is .Some(name) { bad = .Some(name.clone()) }
     let html = false
     if !format.many && format.text is .Some(text) {
         html = text == "html"
     }
+
     CliOptions {
         theme,
         lang,

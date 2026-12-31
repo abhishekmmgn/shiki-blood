@@ -1,27 +1,51 @@
 /// Theme lookups checked against vscode-textmate 10.1.0.
 namespace textmate
 
-priv fn sample_setting(move scopes: Vec<str>, font_style: Option<str>, foreground: Option<str>, background: Option<str>) -> ThemeSetting {
-    ThemeSetting { scopes: move scopes, font_style: font_style.clone(), foreground: foreground.clone(), background: background.clone() }
+priv fn sample_setting(
+    move scopes: Vec<str>,
+    font_style: Option<str>,
+    foreground: Option<str>,
+    background: Option<str>
+) -> ThemeSetting {
+    ThemeSetting {
+        scopes: move scopes,
+        font_style: font_style.clone(),
+        foreground: foreground.clone(),
+        background: background.clone()
+    }
 }
 
 /// The metadata of the scope list `path` under `theme`.
 priv fn sample_meta(theme: Theme, mut scopes: Scopes, path: str) -> u32 {
     let node = ABSENT
-    for name in path.split(" ") { node = scopes_child(mut scopes, theme, node, scopes_intern(mut scopes, name), 33587201u32) }
+    for name in path.split(" ") {
+        node = scopes_child(mut scopes, theme, node, scopes_intern(mut scopes, name), 33587201u32)
+    }
     scopes.nodes[node].meta
 }
 
 test "theme rules, parent selectors and metadata" {
     let settings: Vec<ThemeSetting> = []
     settings.push(sample_setting([r##"string"##], .Some(r##"italic"##), .Some(r##"#111111"##), .None))
-    settings.push(sample_setting([r##"meta string"##, r##"meta > string"##, r##"source.a meta string.quoted"##], .None, .Some(r##"#222222"##), .None))
-    settings.push(sample_setting([r##"string.quoted"##, r##"comment"##], .Some(r##"bold underline"##), .None, .Some(r##"#AbC"##)))
+    settings.push(sample_setting(
+        [r##"meta string"##, r##"meta > string"##, r##"source.a meta string.quoted"##],
+        .None,
+        .Some(r##"#222222"##),
+        .None
+    ))
+    settings.push(sample_setting(
+        [r##"string.quoted"##, r##"comment"##],
+        .Some(r##"bold underline"##),
+        .None,
+        .Some(r##"#AbC"##)
+    ))
     settings.push(sample_setting([r##"meta.block > comment"##], .Some(r##""##), .Some(r##"#abcdef"##), .None))
     settings.push(sample_setting([r##"regex"##], .None, .Some(r##"red"##), .None))
     settings.push(sample_setting([r##"source.a comment"##, r##"comment"##], .None, .Some(r##"#333333"##), .None))
+
     let theme = Theme.new("#bbbbbb", "#121212", settings)
     let scopes: Scopes = Scopes {}
+
     assert sample_meta(theme, mut scopes, "source.a meta string") == 33786369u32
     assert sample_meta(theme, mut scopes, "source.a meta.x other string.quoted.double") == 50573825u32
     assert sample_meta(theme, mut scopes, "source.a other string") == 33753601u32

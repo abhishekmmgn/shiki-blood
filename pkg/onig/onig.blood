@@ -98,7 +98,18 @@ pub fn Scratch.new() -> Scratch {
 
 /// A pool with no patterns.
 pub fn Pool.new() -> Pool {
-    Pool { code: code_new(), sets: sets_new(), patterns: Vec.new<Pattern>(), shapes: Vec.new<Shape>(), needs: Vec.new<[Bits; 3]>(), by_source: Map.new<str, u32>(), sources: Vec.new<str>(), seen: Vec.new<Bits>(), seen_id: .None }
+    Pool {
+        code: code_new(),
+        sets: sets_new(),
+        patterns: Vec.new<Pattern>(),
+        shapes: Vec.new<Shape>(),
+        needs: Vec.new<[Bits; 3]>(),
+        by_source: Map.new<str,
+        u32>(),
+        sources: Vec.new<str>(),
+        seen: Vec.new<Bits>(),
+        seen_id: .None
+    }
 }
 
 /// Compile `source`, or return the id it already has. Replace `\z` before calling; leave `\A` and `\G` in.
@@ -116,7 +127,14 @@ pub fn Pool.intern(mut p: Pool, source: str) -> u32 fails { BadPattern } {
 
 /// How full a pool was at some moment.
 @derive(Copy)
-pub struct Mark { priv patterns: u64, priv insts: u64, priv text: u64, priv tables: u64, priv sets: u64, priv items: u64 }
+pub struct Mark {
+    priv patterns: u64,
+    priv insts: u64,
+    priv text: u64,
+    priv tables: u64,
+    priv sets: u64,
+    priv items: u64
+}
 
 /// Remember how full the pool is, to go back there with `rewind`.
 pub fn Pool.mark(p: Pool) -> Mark {
@@ -148,30 +166,45 @@ pub fn Pool.rewind(mut p: Pool, m: Mark) {
 priv fn pool_add(mut p: Pool, source: str) -> u32 fails { BadPattern } {
     let parsed = parse(source, mut p.sets)?
     share_beginnings(mut parsed.0, p.sets, parsed.1)
+
     let groups = parsed.0.groups
     let text_base = p.code.text.len().to_u32()
     p.code.text.append_copy(parsed.0.text)
     let full = p.code.insts.len().to_u32()
     let full_slots = emit_pattern(mut p.code, mut p.sets, parsed.0, parsed.1, text_base, true)?
     let entry = full
+
     let slots = full_slots
     if groups > 0 && !needs_captures(parsed.0) {
         entry = p.code.insts.len().to_u32()
         slots = emit_pattern(mut p.code, mut p.sets, parsed.0, parsed.1, text_base, false)?
     }
+
     // The scanner's table for the byte before a match has settled these already, unless characters above U+007F differ.
-    while p.code.insts[entry.to_u64()] is .BehindSet { set, to, neg: _ } && to == NONE && p.sets.all[set.to_u64()].wide != WIDE_LOOK { entry += 1 }
+    while p.code.insts[entry.to_u64()] is .BehindSet { set, to, neg: _ } && to == NONE &&
+        p.sets.all[set.to_u64()].wide != WIDE_LOOK {
+        entry += 1
+    }
+
     p.patterns.push(Pattern { entry, slots, full, full_slots, groups, tries: 0, wins: 0 })
     p.needs.push(needs_of_pattern(parsed.0, p.sets, parsed.1))
+
     let g_first = leading_place(parsed.0, parsed.1) == .Some(Place.SearchStart)
     p.shapes.push(Shape {
         first: first_of_pattern(parsed.0, p.sets, parsed.1)
         solid: solid_of_pattern(parsed.0, p.sets, parsed.1)
         before: before_of(parsed.0, p.sets, parsed.1)
-        start: if g_first { Start.Here } else if has_backref(parsed.0) { Start.Anywhere } else { dot_start(parsed.0, parsed.1) }
+        start: if g_first {
+            Start.Here
+        } else if has_backref(parsed.0) {
+            Start.Anywhere
+        } else {
+            dot_start(parsed.0, parsed.1)
+        }
         g_first
         uses_g: mentions(parsed.0, Place.SearchStart)
     })
+
     let id = (p.patterns.len() - 1).to_u32()
     p.by_source.insert(source.clone(), id)
     p.sources.push(source.clone())
@@ -204,50 +237,73 @@ pub fn Scanner.new(move ids: Vec<u32>) -> Scanner {
 /// `line_id` must differ for lines with different contents, because searches are remembered per line. Going back
 /// to an earlier id is fine as long as it still names the same contents.
 @overflow(wrap)
-pub fn Scanner.find(mut s: Scanner, mut pool: Pool, line: [u8], line_id: u64, start: u64, allow_a: bool, allow_g: bool, mut scratch: Scratch, mut caps: Vec<Span>) -> Option<u64> {
+pub fn Scanner.find(
+    mut s: Scanner,
+    mut pool: Pool,
+    line: [u8],
+    line_id: u64,
+    start: u64,
+    allow_a: bool,
+    allow_g: bool,
+    mut scratch: Scratch,
+    mut caps: Vec<Span>
+) -> Option<u64> {
     caps.clear()
     if s.ids.len() == 0 || start > line.len() || line.len() >= NONE.to_u64() { return .None }
     if s.words == 0 { build(mut s, pool) }
     let sub = Subject { start, allow_a, allow_g }
+
     // The answer may depend on where the search starts: then it is remembered for that place only.
     let exact = s.uses_start || (s.uses_g && allow_g)
     let from = start
-    if s.memo is .Some(m) && m.line_id == line_id && m.allow_a == allow_a && (m.from == start && m.allow_g == allow_g || !m.exact && !exact && m.from <= start && start <= m.upto) {
+
+    if s.memo is .Some(m) && m.line_id == line_id && m.allow_a == allow_a &&
+        (m.from == start && m.allow_g == allow_g ||
+        !m.exact && !exact && m.from <= start && start <= m.upto) {
         if m.winner == NONE { return .None }
         if !capture(pool, line, s.ids[m.winner.to_u64()], m.upto, sub, mut scratch, mut caps) { return .None }
         return .Some(m.winner.to_u64())
     }
+
     if pool.seen_id != .Some(line_id) {
         read_bytes_on(line, mut pool.seen)
         pool.seen_id = .Some(line_id)
     }
+
     if s.alive_id != .Some(line_id) || start < s.alive_from {
         for w in 0..s.words { s.alive[w] = ~0u64 }
         s.alive_id = .Some(line_id)
         s.alive_from = start
     }
+
     let at = from
     let before = if at == 0 { AT_EDGE } else { row_of(line[at - 1]) }
     // The next byte that is not blank, at or after `at`.
     let solid_at = at
+
     while true {
         let after = if at < line.len() { row_of(line[at]) } else { AT_EDGE }
         while solid_at < line.len() && blank(line[solid_at]) { solid_at += 1 }
         let solid = if solid_at < line.len() { row_of(line[solid_at]) } else { AT_EDGE }
+
         for w in 0..s.words {
-            let may = s.next[after * s.words + w] & s.prev[before * s.words + w] & s.solid[solid * s.words + w] & s.alive[w]
+            let may = s.next[after * s.words + w] & s.prev[before * s.words + w] &
+                s.solid[solid * s.words + w] & s.alive[w]
             if at != start { may &= if before == NEWLINE_ROW { s.roaming[w] | s.by_line[w] } else { s.roaming[w] } }
+
             while may != 0 {
                 let bit = may.trailing_zeros()
                 may &= may - 1
                 let i = w * 64 + bit
                 let id = s.ids[i]
+
                 if !meets(pool.needs[id.to_u64()], pool.seen[at]) {
                     // Ruled out from here on, not before: an earlier search start clears `alive` again.
                     s.alive[w] &= ~(1u64 << bit)
                     s.alive_from = at
                     continue
                 }
+
                 // A pattern that mostly matches when tried records its captures at once, instead of running twice.
                 let pat = pool.patterns[id.to_u64()]
                 pool.patterns[id.to_u64()].tries = pat.tries + 1
@@ -262,11 +318,13 @@ pub fn Scanner.find(mut s: Scanner, mut pool: Pool, line: [u8], line_id: u64, st
                         continue
                     }
                 }
+
                 pool.patterns[id.to_u64()].wins = pat.wins + 1
                 s.memo = .Some(Memo { line_id, from, upto: at, winner: i.to_u32(), allow_a, allow_g, exact })
                 return .Some(i)
             }
         }
+
         if at >= line.len() { break }
         before = after
         at += 1
@@ -274,6 +332,7 @@ pub fn Scanner.find(mut s: Scanner, mut pool: Pool, line: [u8], line_id: u64, st
         while at < line.len() && line[at] & 0xC0 == 0x80 { at += 1 }
         if solid_at < at { solid_at = at }
     }
+
     s.memo = .Some(Memo { line_id, from, upto: line.len() + 1, winner: NONE, allow_a, allow_g, exact })
     .None
 }
@@ -290,7 +349,9 @@ priv fn blank(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
 @inline
 priv fn row_of(b: u8) -> u64 { if b < 0x80 { b.to_u64() } else { 128 } }
 
-priv fn row_in(f: First, row: u64) -> bool { if row < 128 { first_has(f, row.to_u8()) } else if row == 128 { f.wide } else { f.end } }
+priv fn row_in(f: First, row: u64) -> bool {
+    if row < 128 { first_has(f, row.to_u8()) } else if row == 128 { f.wide } else { f.end }
+}
 
 /// Fill in a scanner's tables.
 priv fn build(mut s: Scanner, pool: Pool) {
@@ -301,20 +362,24 @@ priv fn build(mut s: Scanner, pool: Pool) {
     s.roaming = Vec.filled<u64>(s.words, 0u64)
     s.by_line = Vec.filled<u64>(s.words, 0u64)
     s.alive = Vec.filled<u64>(s.words, ~0u64)
+
     for i in 0..s.ids.len() {
         let id = s.ids[i].to_u64()
         let w = i / 64
         let bit = 1u64 << (i % 64)
+
         for row in 0..ROWS {
             if row_in(pool.shapes[id].first, row) { s.next[row * s.words + w] |= bit }
             if row_in(pool.shapes[id].solid, row) { s.solid[row * s.words + w] |= bit }
             if row_in(pool.shapes[id].before, row) { s.prev[row * s.words + w] |= bit }
         }
+
         match pool.shapes[id].start {
             Start.Anywhere => { s.roaming[w] |= bit }
             Start.Here => {}
             Start.HereOrLine => { s.by_line[w] |= bit }
         }
+
         // With `\G` first a pattern cannot match at all unless `\G` may, and then `uses_g` counts.
         if !pool.shapes[id].g_first && pool.shapes[id].start != Start.Anywhere { s.uses_start = true }
         if pool.shapes[id].uses_g { s.uses_g = true }

@@ -19,7 +19,9 @@ pub fn resolve(name: str) -> Option<str> {
 }
 
 /// Names of the built-in languages, without aliases.
-pub fn langs() -> Vec<str> { ["css", "go", "html", "javascript", "json", "python", "rust", "shellscript", "tsx", "typescript"] }
+pub fn langs() -> Vec<str> {
+    ["css", "go", "html", "javascript", "json", "python", "rust", "shellscript", "tsx", "typescript"]
+}
 
 /// Names of the built-in themes.
 pub fn themes() -> Vec<str> { ["github-light", "vitesse-dark"] }

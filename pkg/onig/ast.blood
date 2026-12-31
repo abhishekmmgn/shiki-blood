@@ -43,7 +43,14 @@ priv struct Ast {
 }
 
 priv fn ast_new() -> Ast {
-    Ast { nodes: Vec.new<Node>(), kids: Vec.new<u32>(), text: Vec.new<u8>(), names: Vec.new<Name>(), groups: 0u32, called: Vec.new<u32>() }
+    Ast {
+        nodes: Vec.new<Node>(),
+        kids: Vec.new<u32>(),
+        text: Vec.new<u8>(),
+        names: Vec.new<Name>(),
+        groups: 0u32,
+        called: Vec.new<u32>()
+    }
 }
 
 priv fn ast_add(mut t: Ast, n: Node) -> u32 {
@@ -99,6 +106,7 @@ priv fn width(t: Ast, id: u32) -> Width {
         Node.At { place: _ } => Width { min: 0, max: 0 }
         Node.Look { kid: _, behind: _, neg: _ } => Width { min: 0, max: 0 }
         Node.One { set: _ } => Width { min: 1, max: 1 }
+
         Node.Lit { off, len } => {
             let n: u32 = 0
             for i in off.to_u64()..(off + len).to_u64() {
@@ -106,6 +114,7 @@ priv fn width(t: Ast, id: u32) -> Width {
             }
             Width { min: n, max: n }
         }
+
         Node.Cat { off, len } => {
             let w = Width { min: 0, max: 0 }
             for i in off.to_u64()..(off + len).to_u64() {
@@ -115,6 +124,7 @@ priv fn width(t: Ast, id: u32) -> Width {
             }
             w
         }
+
         Node.Alt { off, len } => {
             let w = Width { min: INF, max: 0 }
             for i in off.to_u64()..(off + len).to_u64() {
@@ -123,10 +133,12 @@ priv fn width(t: Ast, id: u32) -> Width {
             }
             w
         }
+
         Node.Rep { kid, min, max, mode: _ } => {
             let k = width(t, kid)
             Width { min: width_mul(k.min, min), max: width_mul(k.max, max) }
         }
+
         Node.Group { n: _, kid } => width(t, kid)
         Node.Atomic { kid } => width(t, kid)
         Node.Backref { n: _, fold: _ } => Width { min: 0, max: INF }

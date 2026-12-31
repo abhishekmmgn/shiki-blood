@@ -19,6 +19,7 @@ struct Rule {
     content_name: str = ""
     name_refs: bool = false
     content_refs: bool = false
+
     /// Scope ids of `name` and `content_name` when they need no captures.
     name_ids: Vec<u32> = []
     content_ids: Vec<u32> = []
@@ -34,6 +35,7 @@ struct Rule {
     patterns: Vec<u32> = []
     captures: Vec<u32> = []
     end_captures: Vec<u32> = []
+
     retokenize: u32 = 0u32
     source_id: u32 = 4_294_967_295u32
     end_id: u32 = 4_294_967_295u32
