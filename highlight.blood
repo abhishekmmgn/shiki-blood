@@ -19,8 +19,13 @@ pub struct Highlighter {
 
 /// Load `lang` (a name, an alias, or anything else for plain text) and a built-in theme.
 pub fn Highlighter.new(lang: str, theme_name: str) -> Highlighter fails { SetupError } {
-    let .Some(theme_json) = grammars.theme(theme_name) else { fail .UnknownTheme }
-    let theme: render.Theme = render.theme_from_json(theme_json) catch { std.json.Bad { .. } => fail .BadData }
+    // An empty name is what a non-text `--theme` value becomes; Shiki then renders without a theme.
+    let theme: render.Theme = if theme_name == "" {
+        render.fallback_theme()
+    } else {
+        let .Some(theme_json) = grammars.theme(theme_name) else { fail .UnknownTheme }
+        render.theme_from_json(theme_json) catch { std.json.Bad { .. } => fail .BadData }
+    }
     let registry = textmate.Registry.new(theme.fg, theme.bg, theme.settings)
     let grammar: Option<u64> = .None
     if grammars.resolve(lang) is .Some(name) {
