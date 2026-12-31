@@ -1,0 +1,116 @@
+/// Capture scopes, retokenized captures, and the token list.
+namespace textmate
+
+priv fn balanced_at<M>(mut cx: Context<M>, mut g: Grammar, node: u32) -> bool {
+    if g.unbalanced.is_empty() {
+        if g.any_balanced { return true }
+        if g.balanced.is_empty() { return false }
+    }
+    if g.balanced_cache.get_view(node) is .Some(hit) { return hit }
+    scopes_path(cx.scopes, node, mut cx.path)
+    let hit = matches_any(g.selectors, g.unbalanced, cx.path, cx.scopes.names)
+    let balanced = !hit && (matches_any(g.selectors, g.balanced, cx.path, cx.scopes.names) || g.any_balanced)
+    g.balanced_cache.insert(node, balanced)
+    balanced
+}
+
+priv fn matches_any(s: Selectors, list: Vec<SelectorMatcher>, scopes: Vec<u32>, names: Vec<str>) -> bool {
+    for m in list {
+        if selectors_matches(s, m.root, scopes, names) { return true }
+    }
+    false
+}
+
+/// Extend the tokens up to `end` with the scope list `node`, merging equal metadata.
+priv fn produce_scopes<M>(mut cx: Context<M>, mut g: Grammar, node: u32, end: u64) {
+    if cx.last_end >= end { return }
+    let meta = cx.scopes.nodes[node].meta
+    if balanced_at(mut cx, mut g, node) { meta |= 1024u32 }
+    let n = cx.tokens.len()
+    if n == 0u64 || cx.tokens[n - 1u64].meta != meta {
+        cx.tokens.push(LineToken { lo: cx.last_end.to_u32(), hi: 0u32, meta })
+    }
+    cx.last_end = end
+}
+
+/// Extend the tokens up to `end` with the content scopes of a frame.
+priv fn produce<M>(mut cx: Context<M>, mut g: Grammar, frame: u32, end: u64) {
+    let node = cx.frames[frame].content_scopes
+    produce_scopes(mut cx, mut g, node, end)
+}
+
+priv fn close_captures<M>(mut cx: Context<M>, mut g: Grammar, base: u64, upto: u64) {
+    while cx.local.len() > base && cx.local[cx.local.len() - 1u64].end <= upto {
+        let top = cx.local[cx.local.len() - 1u64]
+        produce_scopes(mut cx, mut g, top.node, top.end)
+        cx.local.truncate(cx.local.len() - 1u64)
+    }
+}
+
+/// Apply a rule's captures (its end or while captures when `closing`) to the match in `caps`.
+priv fn handle_captures<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], line_id: u64, is_first: bool, frame: u32, rule: u32, closing: bool, caps: Vec<onig.Span>) fails { PatternError } {
+    let closers = closing && !(g.build.rules[rule].kind is .Match)
+    let count = if closers { g.build.rules[rule].end_captures.len() } else { g.build.rules[rule].captures.len() }
+    if count == 0u64 { return }
+    let max_end = caps[0u64].hi.to_u64()
+    let base = cx.local.len()
+    for i in 0..std.num.min(count, caps.len()) {
+        let capture = if closers { g.build.rules[rule].end_captures[i] } else { g.build.rules[rule].captures[i] }
+        if capture == 0u32 || caps[i].lo == onig.NONE || caps[i].lo == caps[i].hi { continue }
+        let lo = caps[i].lo.to_u64()
+        let hi = caps[i].hi.to_u64()
+        if lo > max_end { break }
+        close_captures(mut cx, mut g, base, lo)
+        if cx.local.len() > base {
+            let node = cx.local[cx.local.len() - 1u64].node
+            produce_scopes(mut cx, mut g, node, lo)
+        } else {
+            produce(mut cx, mut g, frame, lo)
+        }
+        if g.build.rules[capture].retokenize != 0u32 {
+            retokenize(mut cx, mut g, line, line_id, is_first, frame, capture, caps, i)?
+        } else if !g.build.rules[capture].name.is_empty() {
+            let under = if cx.local.len() > base { cx.local[cx.local.len() - 1u64].node } else { cx.frames[frame].content_scopes }
+            let node = push_name(mut cx, g, capture, under, line, caps)
+            cx.local.push(LocalScope { node, end: hi })
+        }
+    }
+    close_captures(mut cx, mut g, base, 18_446_744_073_709_551_615u64)
+}
+
+/// Run the capture's own patterns over its text, on a stack that is discarded afterwards.
+priv fn retokenize<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], line_id: u64, is_first: bool, frame: u32, capture: u32, caps: Vec<onig.Span>, index: u64) fails { PatternError } {
+    let lo = caps[index].lo.to_u64()
+    let hi = caps[index].hi.to_u64()
+    let name_node = push_name(mut cx, g, capture, cx.frames[frame].content_scopes, line, caps)
+    let content_node = push_content_name(mut cx, g, capture, name_node, line, caps)
+    let top = push_frame(mut cx.frames, Frame {
+        parent: frame,
+        rule: g.build.rules[capture].retokenize,
+        enter_pos: lo.to_u32(),
+        anchor_pos: ABSENT,
+        captured_eol: false,
+        end_source: ABSENT,
+        name_scopes: name_node,
+        content_scopes: content_node,
+        state: 0u32,
+    })
+    cx.line_count += 1
+    let start = LineStart { top, pos: lo, anchor: 18_446_744_073_709_551_615u64, is_first: is_first && lo == 0u64 }
+    let _ = tokenize_string(mut cx, mut g, line[0u64..hi], cx.line_count, start, false)?
+    let _ = line_id
+}
+
+/// Drop the token of the appended newline and set each token's end.
+priv fn finish_tokens<M>(mut cx: Context<M>, mut g: Grammar, top: u32, line_len: u64) {
+    let n = cx.tokens.len()
+    if n > 0u64 && cx.tokens[n - 1u64].lo.to_u64() == line_len - 1u64 { cx.tokens.truncate(n - 1u64) }
+    if cx.tokens.is_empty() {
+        cx.last_end = 0
+        produce(mut cx, mut g, top, line_len)
+    }
+    let count = cx.tokens.len()
+    for i in 0..count {
+        cx.tokens[i].hi = if i + 1u64 < count { cx.tokens[i + 1u64].lo } else { (line_len - 1u64).to_u32() }
+    }
+}

@@ -1,0 +1,187 @@
+/// The public face of the tokenizer: load grammars, pick one, tokenize lines.
+namespace textmate
+
+/// Grammars, a theme and everything compiled from them.
+pub struct Registry<M> {
+    priv cx: Context<M>
+    priv grammars: Vec<Grammar>
+    /// Raw grammar index to index in `grammars`.
+    priv opened: Map<u32, u64>
+}
+
+/// A registry on `pkg/onig`. `fg`, `bg` and `settings` are those of Shiki's normalized theme.
+pub fn Registry.new(fg: str, bg: str, settings: Vec<ThemeSetting>) -> Registry<OnigMatcher> {
+    Registry.with_matcher(OnigMatcher.new(), fg, bg, settings)
+}
+
+/// A registry over another `Matcher`.
+pub fn Registry.with_matcher<M: Matcher>(move matcher: M, fg: str, bg: str, settings: Vec<ThemeSetting>) -> Registry<M> {
+    Registry {
+        cx: Context { matcher: move matcher, theme: Theme.new(fg, bg, settings) },
+        grammars: [],
+        opened: Map.new(),
+    }
+}
+
+/// Load one grammar object, or an array of them. Add every grammar before the first `grammar` call.
+pub fn Registry.add_grammar<M>(mut r: Registry<M>, json: [u8]) fails { GrammarError } {
+    raw_load(mut r.cx.raw, json)?
+}
+
+/// The colors token metadata indexes into, upper case. Entry 0 is unused.
+pub fn Registry.colors<M>(r: Registry<M>) -> view Vec<str> from { r } { r.cx.theme.colors }
+
+/// Switch theme. States returned before the switch must not be used again.
+pub fn Registry.set_theme<M>(mut r: Registry<M>, fg: str, bg: str, settings: Vec<ThemeSetting>) {
+    r.cx.theme = Theme.new(fg, bg, settings)
+    scopes_reset_theme(mut r.cx.scopes)
+    r.cx.states = States {}
+    for i in 0..r.grammars.len() {
+        r.grammars[i].injection_cache = Map.new()
+        r.grammars[i].balanced_cache = Map.new()
+    }
+}
+
+priv fn find_raw(raw: RawStore, name: str) -> Option<u32> {
+    if raw.by_scope.get_view_str(name) is .Some(found) { return .Some(found) }
+    for i in 0..raw.grammars.len() {
+        if raw.grammars[i].name == name { return .Some(i.to_u32()) }
+    }
+    // As in Shiki, a later grammar's alias wins.
+    for i in 0..raw.grammars.len() {
+        let j = raw.grammars.len() - 1u64 - i
+        for alias in raw.grammars[j].aliases {
+            if alias == name { return .Some(j.to_u32()) }
+        }
+    }
+    .None
+}
+
+/// The handle of a grammar named by scope name, language name or alias.
+pub fn Registry.grammar<M>(mut r: Registry<M>, name: str) -> Option<u64> {
+    let .Some(raw_index) = find_raw(r.cx.raw, name) else { return .None }
+    if r.opened.get_view(raw_index) is .Some(found) { return .Some(found) }
+    let index = r.grammars.len()
+    r.grammars.push(Grammar { build: Build { compiler: Compiler {}, rules: [] }, raw_index })
+    r.opened.insert(raw_index, index)
+    .Some(index)
+}
+
+/// Grammars listing a dot prefix of `scope_name` in `injectTo`, shortest prefix first.
+priv fn injectors(raw: RawStore, scope_name: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let b: [u8] = scope_name
+    for end in 1..=b.len() {
+        if end < b.len() && b[end] != '.' { continue }
+        let prefix = utf8_text(b[0u64..end])
+        for i in 0..raw.grammars.len() {
+            if raw.grammars[i].inject_to.contains(prefix) { out.push(i.to_u32()) }
+        }
+    }
+    out
+}
+
+priv fn add_injection<M>(mut cx: Context<M>, mut g: Grammar, selector: str, desc: Desc) {
+    let matchers: Vec<SelectorMatcher> = []
+    selectors_compile(mut g.selectors, selector, mut matchers)
+    let env = g.build.compiler.instances[desc.instance].env
+    let rule = compile_rule(mut g.build, cx.raw, mut cx.scopes, desc, env)
+    for m in matchers { g.injections.push(Injection { matcher: m, rule }) }
+}
+
+/// Compile the root rule, then the injections, in vscode-textmate's order.
+priv fn prepare<M>(mut cx: Context<M>, mut g: Grammar) {
+    let raw_index = g.raw_index
+    g.build.rules.push(Rule {})
+    let instance = new_instance(mut g.build.compiler, cx.raw, raw_index, .None)
+    let root = Desc { instance, raw: cx.raw.grammars[raw_index].self_rule }
+    let env = g.build.compiler.instances[instance].env
+    g.root_rule = compile_rule(mut g.build, cx.raw, mut cx.scopes, root, env)
+    for i in 0..cx.raw.grammars[raw_index].injection_rules.len() {
+        let selector = cx.raw.grammars[raw_index].injection_selectors[i].clone()
+        let desc = Desc { instance, raw: cx.raw.grammars[raw_index].injection_rules[i] }
+        add_injection(mut cx, mut g, selector, desc)
+    }
+    for other in injectors(cx.raw, cx.raw.grammars[raw_index].scope_name) {
+        let scope_name = cx.raw.grammars[other].scope_name.clone()
+        let selector = cx.raw.grammars[other].injection_selector.clone()
+        if external_instance(mut g.build.compiler, cx.raw, scope_name, .None) is .Some(found) && !selector.is_empty() {
+            add_injection(mut cx, mut g, selector, Desc { instance: found, raw: cx.raw.grammars[other].whole_rule })
+        }
+    }
+    // Stable, so equal priorities keep their order.
+    for i in 1..g.injections.len() {
+        let j = i
+        while j > 0u64 && g.injections[j - 1u64].matcher.priority > g.injections[j].matcher.priority {
+            g.injections.swap(j - 1u64, j)
+            j -= 1
+        }
+    }
+    compile_balanced(cx.raw, mut g)
+    g.ready = true
+}
+
+priv fn compile_balanced(raw: RawStore, mut g: Grammar) {
+    let i = g.raw_index.to_u64()
+    // Shiki passes ["*"] when the grammar does not say.
+    if !raw.grammars[i].has_balanced { g.any_balanced = true }
+    for selector in raw.grammars[i].balanced {
+        if selector == "*" {
+            g.any_balanced = true
+        } else {
+            selectors_compile(mut g.selectors, selector, mut g.balanced)
+        }
+    }
+    for selector in raw.grammars[i].unbalanced { selectors_compile(mut g.selectors, selector, mut g.unbalanced) }
+}
+
+/// The root frame of a grammar, for the first line.
+priv fn initial_frame<M>(mut cx: Context<M>, g: Grammar) -> u32 {
+    cx.frames.clear()
+    let theme_style = cx.theme.default_style
+    let meta = set_metadata(1u32, 8u32, theme_style, cx.theme.default_fg, cx.theme.default_bg)
+    let scope = scopes_intern(mut cx.scopes, g.build.rules[g.root_rule].name)
+    let node = scopes_child(mut cx.scopes, cx.theme, ABSENT, scope, meta)
+    push_frame(mut cx.frames, Frame {
+        parent: ABSENT,
+        rule: g.root_rule,
+        enter_pos: ABSENT,
+        anchor_pos: ABSENT,
+        captured_eol: false,
+        end_source: ABSENT,
+        name_scopes: node,
+        content_scopes: node,
+        state: 0u32,
+    })
+}
+
+priv fn run_line<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], state: State, mut out: Vec<LineToken>) -> State fails { PatternError } {
+    if !g.ready { prepare(mut cx, mut g) }
+    let top = if state.is_initial() {
+        initial_frame(mut cx, g)
+    } else {
+        states_load(cx.states, state, mut cx.frames, mut cx.chain)
+    }
+    let text = std.mem.replace(mut cx.line, Vec.new<u8>())
+    text.clear()
+    text.push_bytes(line)
+    text.push('\n')
+    std.mem.swap(mut cx.tokens, mut out)
+    cx.tokens.clear()
+    cx.local.clear()
+    cx.last_end = 0
+    cx.line_count += 1
+    let start = LineStart { top, pos: 0u64, anchor: 18_446_744_073_709_551_615u64, is_first: state.is_initial() }
+    let end = tokenize_string(mut cx, mut g, text, cx.line_count, start, true)?
+    finish_tokens(mut cx, mut g, end, text.len())
+    std.mem.swap(mut cx.tokens, mut out)
+    cx.line = move text
+    states_save(mut cx.states, cx.frames, end, mut cx.chain)
+}
+
+/// Tokenize `line` (without its line ending) after `state`, replacing the contents of `out`.
+///
+/// Shiki does not call this for an empty line: it emits no tokens and keeps the state.
+pub fn Registry.tokenize_line<M: Matcher>(mut r: Registry<M>, grammar: u64, line: [u8], state: State, mut out: Vec<LineToken>) -> State fails { PatternError } {
+    run_line(mut r.cx, mut r.grammars[grammar], line, state, mut out)?
+}

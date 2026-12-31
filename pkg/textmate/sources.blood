@@ -1,0 +1,166 @@
+/// Regex source rewriting and scope-name substitution.
+namespace textmate
+
+/// Replace every `\z` with `$(?!\n)(?<!\n)`, as vscode-textmate does before compiling.
+priv fn rewrite_z(source: str) -> str {
+    let b: [u8] = source
+    let out = std.bytes.Bytes.new()
+    let from: u64 = 0
+    let i: u64 = 0
+    while i + 1u64 < b.len() {
+        if b[i] == '\\' {
+            if b[i + 1u64] == 'z' {
+                out.push_bytes(b[from..i])
+                out.push_str(r"$(?!\n)(?<!\n)")
+                from = i + 2u64
+            }
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    if from == 0u64 { return source.clone() }
+    out.push_bytes(b[from..])
+    utf8_text(out.view_of())
+}
+
+priv fn utf8_text(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Whether `source` refers back to a capture of the begin pattern: a backslash before a digit.
+priv fn has_back_references(source: str) -> bool {
+    let b: [u8] = source
+    for i in 1..b.len() {
+        if b[i - 1u64] == '\\' && is_digit(b[i]) { return true }
+    }
+    false
+}
+
+/// Bytes of the JavaScript `\s` class or regex syntax starting at `b[i]`, or 0 when `b[i]` needs no escape.
+priv fn escaped_width(b: [u8], i: u64) -> u64 {
+    let c = b[i]
+    if c == '-' || c == '\\' || c == '{' || c == '}' || c == '*' || c == '+' || c == '?' || c == '|' || c == '^' { return 1u64 }
+    if c == '$' || c == '.' || c == ',' || c == '[' || c == ']' || c == '(' || c == ')' || c == '#' || c == ' ' { return 1u64 }
+    if c >= 9u8 && c <= 13u8 { return 1u64 }
+    if c < 128u8 { return 0u64 }
+    let d = std.text.decode_char(utf8_text(b[i..std.num.min(i + 3u64, b.len())]), 0u64)
+    let u: u32 = d.c
+    let space = u == 160u32 || u == 5760u32 || (u >= 8192u32 && u <= 8202u32) || u == 8232u32 || u == 8233u32
+    if space || u == 8239u32 || u == 8287u32 || u == 12288u32 || u == 65279u32 {
+        if u == 160u32 { 2u64 } else { 3u64 }
+    } else {
+        0u64
+    }
+}
+
+priv fn push_escaped(mut out: std.bytes.Bytes, b: [u8]) {
+    let i: u64 = 0
+    while i < b.len() {
+        let w = escaped_width(b, i)
+        if w == 0u64 {
+            out.push_byte(b[i])
+            i += 1
+        } else {
+            out.push_byte('\\')
+            out.push_bytes(b[i..i + w])
+            i += w
+        }
+    }
+}
+
+/// The text of capture `n` in `line`; empty for a group that did not match or does not exist.
+priv fn capture_bytes(line: [u8], caps: Vec<onig.Span>, n: u64) -> [u8] from { line } {
+    if n >= caps.len() { return line[0u64..0u64] }
+    let lo = caps[n].lo.to_u64()
+    let hi = caps[n].hi.to_u64()
+    if caps[n].lo == onig.NONE || lo > hi || hi > line.len() { return line[0u64..0u64] }
+    line[lo..hi]
+}
+
+/// Put the begin pattern's captured text, regex-escaped, in place of each `\N` of an end or while pattern.
+priv fn resolve_back_references(source: str, line: [u8], caps: Vec<onig.Span>) -> str {
+    let b: [u8] = source
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '\\' && i + 1u64 < b.len() && is_digit(b[i + 1u64]) {
+            let n: u64 = 0
+            i += 1
+            while i < b.len() && is_digit(b[i]) {
+                n = std.num.min(n * 10u64 + (b[i] - '0').to_u64(), 100_000u64)
+                i += 1
+            }
+            push_escaped(mut out, capture_bytes(line, caps, n))
+        } else {
+            out.push_byte(b[i])
+            i += 1
+        }
+    }
+    utf8_text(out.view_of())
+}
+
+/// A `$N` or `${N:/downcase}` found in a scope name.
+@derive(Copy)
+struct NameRef { end: u64, number: u64, mode: u8 }
+
+priv fn name_ref_at(b: [u8], at: u64) -> Option<NameRef> {
+    if b[at] != '$' { return .None }
+    let i = at + 1u64
+    let braced = i < b.len() && b[i] == '{'
+    if braced { i += 1 }
+    let digits = i
+    let n: u64 = 0
+    while i < b.len() && is_digit(b[i]) {
+        n = std.num.min(n * 10u64 + (b[i] - '0').to_u64(), 100_000u64)
+        i += 1
+    }
+    if i == digits { return .None }
+    if !braced { return .Some(NameRef { end: i, number: n, mode: 0u8 }) }
+    if i + 2u64 > b.len() || b[i] != ':' || b[i + 1u64] != '/' { return .None }
+    i += 2
+    let word = i
+    while i < b.len() && b[i] != '}' { i += 1 }
+    if i >= b.len() { return .None }
+    let command = utf8_text(b[word..i])
+    if command == "downcase" { return .Some(NameRef { end: i + 1u64, number: n, mode: 1u8 }) }
+    if command == "upcase" { return .Some(NameRef { end: i + 1u64, number: n, mode: 2u8 }) }
+    .None
+}
+
+/// Whether a scope name refers to captures.
+priv fn has_name_refs(name: str) -> bool {
+    let b: [u8] = name
+    for i in 0..b.len() {
+        if name_ref_at(b, i).is_some() { return true }
+    }
+    false
+}
+
+/// Fill a scope name's capture references. A reference to a group the pattern lacks stays as written.
+priv fn replace_name_refs(name: str, line: [u8], caps: Vec<onig.Span>) -> str {
+    let b: [u8] = name
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < b.len() {
+        let found = name_ref_at(b, i)
+        if found is .Some(r) && r.number < caps.len() {
+            let text = capture_bytes(line, caps, r.number)
+            let from: u64 = 0
+            while from < text.len() && text[from] == '.' { from += 1 }
+            let value = utf8_text(text[from..])
+            if r.mode == 1u8 {
+                out.push_str(std.text.lower(value))
+            } else if r.mode == 2u8 {
+                out.push_str(std.text.upper(value))
+            } else {
+                out.push_str(value)
+            }
+            i = r.end
+        } else {
+            out.push_byte(b[i])
+            i += 1
+        }
+    }
+    utf8_text(out.view_of())
+}

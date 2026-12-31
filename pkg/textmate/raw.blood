@@ -1,0 +1,237 @@
+/// Raw grammars as loaded from JSON: an arena of rule descriptions shared by every grammar.
+namespace textmate
+
+/// No index: an absent rule, repository or capture set.
+pub const ABSENT: u32 = 4_294_967_295u32
+
+/// One rule description, the `IRawRule` of vscode-textmate. Empty strings mean absent.
+struct RawRule {
+    name: str = ""
+    content_name: str = ""
+    match_src: str = ""
+    begin: str = ""
+    end: str = ""
+    while_src: str = ""
+    include: str = ""
+    has_begin: bool = false
+    apply_end_last: bool = false
+    has_patterns: bool = false
+    patterns: Vec<u32> = []
+    repo: u32 = 4_294_967_295u32
+    captures: u32 = 4_294_967_295u32
+    begin_captures: u32 = 4_294_967_295u32
+    end_captures: u32 = 4_294_967_295u32
+    while_captures: u32 = 4_294_967_295u32
+}
+
+/// One entry of a `captures` object.
+@derive(Copy)
+struct RawCapture { number: u32, rule: u32 }
+
+/// A grammar's top level. `self_rule` is `$self`; `whole_rule` is the grammar used as an injection.
+struct RawGrammar {
+    scope_name: str = ""
+    name: str = ""
+    aliases: Vec<str> = []
+    inject_to: Vec<str> = []
+    injection_selector: str = ""
+    injection_selectors: Vec<str> = []
+    injection_rules: Vec<u32> = []
+    balanced: Vec<str> = []
+    has_balanced: bool = false
+    unbalanced: Vec<str> = []
+    repo: u32 = 0u32
+    self_rule: u32 = 0u32
+    whole_rule: u32 = 0u32
+}
+
+/// Everything parsed so far. Indices are stable for the life of the registry.
+struct RawStore {
+    rules: Vec<RawRule> = []
+    repos: Vec<Map<str, u32>> = []
+    capture_sets: Vec<Vec<RawCapture>> = []
+    grammars: Vec<RawGrammar> = []
+    by_scope: Map<str, u32> = []
+}
+
+priv fn raw_add_rule(mut s: RawStore, move r: RawRule) -> u32 {
+    s.rules.push(move r)
+    (s.rules.len() - 1u64).to_u32()
+}
+
+priv fn parse_rule_list(mut s: RawStore, src: [u8], mut at: u64) -> Vec<u32> fails { GrammarError } {
+    let out: Vec<u32> = []
+    if !json_eat(src, mut at, '[') {
+        let _ = json_skip(src, mut at)?
+        return out
+    }
+    while json_item(src, mut at)? {
+        if json_peek(src, mut at) == '{' {
+            out.push(parse_rule(mut s, src, mut at)?)
+        } else {
+            let _ = json_skip(src, mut at)?
+        }
+    }
+    out
+}
+
+priv fn parse_repository(mut s: RawStore, src: [u8], mut at: u64) -> u32 fails { GrammarError } {
+    if !json_eat(src, mut at, '{') {
+        let _ = json_skip(src, mut at)?
+        return ABSENT
+    }
+    let map: Map<str, u32> = Map.new()
+    while json_key(src, mut at)? is .Some(key) {
+        if json_peek(src, mut at) == '{' {
+            let rule = parse_rule(mut s, src, mut at)?
+            map.insert(move key, rule)
+        } else {
+            let _ = json_skip(src, mut at)?
+        }
+    }
+    s.repos.push(move map)
+    (s.repos.len() - 1u64).to_u32()
+}
+
+/// The leading digits of a capture key, as JavaScript's `parseInt` reads them.
+priv fn capture_number(key: str) -> Option<u32> {
+    let b: [u8] = key
+    let n: u32 = 0
+    let i: u64 = 0
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' && n < 100_000u32 {
+        n = n * 10u32 + (b[i] - '0').to_u32()
+        i += 1
+    }
+    if i == 0u64 { .None } else { .Some(n) }
+}
+
+priv fn parse_captures(mut s: RawStore, src: [u8], mut at: u64) -> u32 fails { GrammarError } {
+    if !json_eat(src, mut at, '{') {
+        return if json_skip(src, mut at)? { empty_capture_set(mut s) } else { ABSENT }
+    }
+    let set: Vec<RawCapture> = []
+    while json_key(src, mut at)? is .Some(key) {
+        let number = capture_number(key)
+        if number is .Some(n) && json_peek(src, mut at) == '{' {
+            let rule = parse_rule(mut s, src, mut at)?
+            set.push(RawCapture { number: n, rule })
+        } else {
+            let _ = json_skip(src, mut at)?
+        }
+    }
+    // JavaScript visits integer keys in ascending order, and rule ids follow that order.
+    for i in 1..set.len() {
+        let j = i
+        while j > 0u64 && set[j - 1u64].number > set[j].number {
+            set.swap(j - 1u64, j)
+            j -= 1
+        }
+    }
+    s.capture_sets.push(move set)
+    (s.capture_sets.len() - 1u64).to_u32()
+}
+
+priv fn empty_capture_set(mut s: RawStore) -> u32 {
+    s.capture_sets.push([])
+    (s.capture_sets.len() - 1u64).to_u32()
+}
+
+/// Parse the rule object starting at the next byte.
+priv fn parse_rule(mut s: RawStore, src: [u8], mut at: u64) -> u32 fails { GrammarError } {
+    json_expect(src, mut at, '{')?
+    let r: RawRule = RawRule {}
+    while json_key(src, mut at)? is .Some(key) {
+        parse_rule_field(mut s, mut r, key, src, mut at)?
+    }
+    raw_add_rule(mut s, move r)
+}
+
+priv fn parse_rule_field(mut s: RawStore, mut r: RawRule, key: str, src: [u8], mut at: u64) fails { GrammarError } {
+    match key {
+        "name" => { r.name = json_text(src, mut at)? }
+        "contentName" => { r.content_name = json_text(src, mut at)? }
+        "match" => { r.match_src = json_text(src, mut at)? }
+        "begin" => {
+            r.begin = json_text(src, mut at)?
+            r.has_begin = true
+        }
+        "end" => { r.end = json_text(src, mut at)? }
+        "while" => { r.while_src = json_text(src, mut at)? }
+        "include" => { r.include = json_text(src, mut at)? }
+        "applyEndPatternLast" => { r.apply_end_last = json_skip(src, mut at)? }
+        "patterns" => {
+            r.has_patterns = true
+            r.patterns = parse_rule_list(mut s, src, mut at)?
+        }
+        "repository" => { r.repo = parse_repository(mut s, src, mut at)? }
+        "captures" => { r.captures = parse_captures(mut s, src, mut at)? }
+        "beginCaptures" => { r.begin_captures = parse_captures(mut s, src, mut at)? }
+        "endCaptures" => { r.end_captures = parse_captures(mut s, src, mut at)? }
+        "whileCaptures" => { r.while_captures = parse_captures(mut s, src, mut at)? }
+        _ => { let _ = json_skip(src, mut at)? }
+    }
+}
+
+priv fn parse_injections(mut s: RawStore, mut g: RawGrammar, src: [u8], mut at: u64) fails { GrammarError } {
+    if !json_eat(src, mut at, '{') {
+        let _ = json_skip(src, mut at)?
+        return
+    }
+    while json_key(src, mut at)? is .Some(selector) {
+        if json_peek(src, mut at) == '{' {
+            let rule = parse_rule(mut s, src, mut at)?
+            g.injection_selectors.push(move selector)
+            g.injection_rules.push(rule)
+        } else {
+            let _ = json_skip(src, mut at)?
+        }
+    }
+}
+
+/// Parse one grammar object and register it. A scope name seen before keeps the first grammar.
+priv fn parse_grammar(mut s: RawStore, src: [u8], mut at: u64) fails { GrammarError } {
+    json_expect(src, mut at, '{')?
+    let g: RawGrammar = RawGrammar {}
+    let patterns: Vec<u32> = []
+    let repo = ABSENT
+    while json_key(src, mut at)? is .Some(key) {
+        match key {
+            "scopeName" => { g.scope_name = json_text(src, mut at)? }
+            "name" => { g.name = json_text(src, mut at)? }
+            "aliases" => { g.aliases = json_texts(src, mut at)? }
+            "injectTo" => { g.inject_to = json_texts(src, mut at)? }
+            "injectionSelector" => { g.injection_selector = json_text(src, mut at)? }
+            "balancedBracketSelectors" => {
+                g.has_balanced = true
+                g.balanced = json_texts(src, mut at)?
+            }
+            "unbalancedBracketSelectors" => { g.unbalanced = json_texts(src, mut at)? }
+            "patterns" => { patterns = parse_rule_list(mut s, src, mut at)? }
+            "repository" => { repo = parse_repository(mut s, src, mut at)? }
+            "injections" => { parse_injections(mut s, mut g, src, mut at)? }
+            _ => { let _ = json_skip(src, mut at)? }
+        }
+    }
+    if g.scope_name.is_empty() { fail GrammarError { at, why: "grammar has no scopeName" } }
+    if s.by_scope.contains(g.scope_name) { return }
+    if repo == ABSENT {
+        s.repos.push(Map.new())
+        repo = (s.repos.len() - 1u64).to_u32()
+    }
+    g.repo = repo
+    g.self_rule = raw_add_rule(mut s, RawRule { name: g.scope_name.clone(), has_patterns: true, patterns: patterns.clone() })
+    g.whole_rule = raw_add_rule(mut s, RawRule { name: g.name.clone(), has_patterns: true, patterns: move patterns, repo })
+    let index = s.grammars.len().to_u32()
+    s.by_scope.insert(g.scope_name.clone(), index)
+    s.grammars.push(move g)
+}
+
+/// Parse a grammar object, or an array of them as Shiki's language modules export.
+priv fn raw_load(mut s: RawStore, src: [u8]) fails { GrammarError } {
+    let at: u64 = 0
+    if json_eat(src, mut at, '[') {
+        while json_item(src, mut at)? { parse_grammar(mut s, src, mut at)? }
+    } else {
+        parse_grammar(mut s, src, mut at)?
+    }
+}

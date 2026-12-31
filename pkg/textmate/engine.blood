@@ -1,0 +1,36 @@
+/// The regex engine as the tokenizer sees it. Generic, so the real engine costs no indirection.
+namespace textmate
+
+/// Compiles patterns and searches lines. `OnigMatcher` is the real one; tests supply a small fake.
+pub trait Matcher {
+    fn intern(mut m: Self, source: str) -> u32 fails { onig.BadPattern };
+    fn scanner(mut m: Self, move ids: Vec<u32>) -> u32;
+    fn find(mut m: Self, scanner: u32, line: [u8], line_id: u64, start: u64, allow_a: bool, allow_g: bool, mut caps: Vec<onig.Span>) -> Option<u64>;
+}
+
+/// `pkg/onig` with its pattern pool, match memory and scanners.
+pub struct OnigMatcher {
+    priv pool: onig.Pool
+    priv scratch: onig.Scratch
+    priv scanners: Vec<onig.Scanner>
+}
+
+/// A matcher with nothing compiled.
+pub fn OnigMatcher.new() -> OnigMatcher {
+    OnigMatcher { pool: onig.Pool.new(), scratch: onig.Scratch.new(), scanners: [] }
+}
+
+impl Matcher for OnigMatcher {
+    fn intern(mut m: OnigMatcher, source: str) -> u32 fails { onig.BadPattern } {
+        m.pool.intern(source)?
+    }
+
+    fn scanner(mut m: OnigMatcher, move ids: Vec<u32>) -> u32 {
+        m.scanners.push(onig.Scanner.new(move ids))
+        (m.scanners.len() - 1u64).to_u32()
+    }
+
+    fn find(mut m: OnigMatcher, scanner: u32, line: [u8], line_id: u64, start: u64, allow_a: bool, allow_g: bool, mut caps: Vec<onig.Span>) -> Option<u64> {
+        m.scanners[scanner].find(mut m.pool, line, line_id, start, allow_a, allow_g, mut m.scratch, mut caps)
+    }
+}

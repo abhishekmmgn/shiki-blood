@@ -1,0 +1,159 @@
+/// Interned scope names and scope lists with their token metadata, vscode-textmate's `AttributedScopeStack`.
+///
+/// Scope lists are hash-consed: equal lists are one node, so a node's theme lookup happens once.
+namespace textmate
+
+/// One scope list: `scope` appended to the list `parent`.
+@derive(Copy)
+struct ScopeNode { parent: u32, scope: u32, meta: u32 }
+
+struct Scopes {
+    names: Vec<str> = []
+    ids: Map<str, u32> = []
+    /// Standard token type of each scope name, 8 when the name sets none.
+    types: Vec<u32> = []
+    /// Index into `matched` of the theme rules for each scope name, or `ABSENT`.
+    rules_of: Vec<u32> = []
+    matched: Vec<Vec<TrieRule>> = []
+    nodes: Vec<ScopeNode> = []
+    children: Map<u64, u32> = []
+}
+
+/// Metadata layout: language 0..8, token type 8..10, balanced 10, font style 11..15, colors 15..24 and 24..32.
+priv fn set_metadata(meta: u32, token_type: u32, font_style: i64, fg: u32, bg: u32) -> u32 {
+    let out = meta
+    if token_type != 8u32 { out = (out & ~768u32) | (token_type << 8u32) }
+    if font_style != -1 { out = (out & ~30720u32) | (font_style.to_u32() << 11u32) }
+    if fg != 0u32 { out = (out & ~16_744_448u32) | (fg << 15u32) }
+    if bg != 0u32 { out = (out & 16_777_215u32) | (bg << 24u32) }
+    out
+}
+
+priv fn word_at(b: [u8], at: u64, word: str) -> bool {
+    let w: [u8] = word
+    if at + w.len() > b.len() { return false }
+    for i in 0..w.len() {
+        if b[at + i] != w[i] { return false }
+    }
+    at + w.len() == b.len() || !is_word(b[at + w.len()])
+}
+
+/// The first whole word `comment`, `string`, `regex` or `meta.embedded` decides the token type.
+priv fn standard_token_type(scope: str) -> u32 {
+    let b: [u8] = scope
+    for i in 0..b.len() {
+        if i > 0u64 && is_word(b[i - 1u64]) { continue }
+        if word_at(b, i, "comment") { return 1u32 }
+        if word_at(b, i, "string") { return 2u32 }
+        if word_at(b, i, "regex") { return 3u32 }
+        if word_at(b, i, "meta.embedded") { return 0u32 }
+    }
+    8u32
+}
+
+/// The id of a scope name.
+priv fn scopes_intern(mut s: Scopes, name: str) -> u32 {
+    if s.ids.get_view_str(name) is .Some(id) { return id }
+    let id = s.names.len().to_u32()
+    s.types.push(standard_token_type(name))
+    s.rules_of.push(ABSENT)
+    s.names.push(name.clone())
+    s.ids.insert(name.clone(), id)
+    id
+}
+
+/// The ids of the space-separated names in `names`; consecutive spaces give empty names.
+priv fn scopes_intern_list(mut s: Scopes, names: str, mut out: Vec<u32>) {
+    let b: [u8] = names
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == ' ' {
+            out.push(scopes_intern(mut s, utf8_text(b[from..i])))
+            from = i + 1u64
+        }
+    }
+    out.push(scopes_intern(mut s, utf8_text(b[from..])))
+}
+
+/// Whether the scopes of `node` and its ancestors satisfy a theme rule's parent selectors, nearest first.
+priv fn scopes_parents_match(s: Scopes, node: u32, wanted: Vec<str>) -> bool {
+    let at = node
+    let i: u64 = 0
+    while i < wanted.len() {
+        let must_match = false
+        if wanted[i] == ">" {
+            if i == wanted.len() - 1u64 { return false }
+            i += 1
+            must_match = true
+        }
+        while at != ABSENT {
+            if scope_is_under(s.names[s.nodes[at].scope], wanted[i]) { break }
+            if must_match { return false }
+            at = s.nodes[at].parent
+        }
+        if at == ABSENT { return false }
+        at = s.nodes[at].parent
+        i += 1
+    }
+    true
+}
+
+/// The list `parent` + `scope`. `parent` is `ABSENT` for a root, which starts from `root_meta`.
+priv fn scopes_child(mut s: Scopes, theme: Theme, parent: u32, scope: u32, root_meta: u32) -> u32 {
+    let key = (parent.to_u64() << 32u64) | scope.to_u64()
+    if s.children.get_view(key) is .Some(found) { return found }
+    if s.rules_of[scope] == ABSENT {
+        s.rules_of[scope] = s.matched.len().to_u32()
+        s.matched.push(theme_rules_for(theme, s.names[scope]))
+    }
+    let meta = if parent == ABSENT { root_meta } else { s.nodes[parent].meta }
+    let list = s.rules_of[scope]
+    let found: u64 = 0
+    while found < s.matched[list].len() {
+        if scopes_parents_match(s, parent, theme.parents[s.matched[list][found].parents]) { break }
+        found += 1
+    }
+    if found < s.matched[list].len() {
+        let rule = s.matched[list][found]
+        meta = set_metadata(meta, s.types[scope], rule.font_style, rule.fg, rule.bg)
+    } else {
+        meta = set_metadata(meta, s.types[scope], -1, 0u32, 0u32)
+    }
+    let id = s.nodes.len().to_u32()
+    s.nodes.push(ScopeNode { parent, scope, meta })
+    s.children.insert(key, id)
+    id
+}
+
+/// Append each of `ids` to the list `node`.
+priv fn scopes_push_all(mut s: Scopes, theme: Theme, node: u32, ids: Vec<u32>) -> u32 {
+    let at = node
+    for scope in ids { at = scopes_child(mut s, theme, at, scope, 0u32) }
+    at
+}
+
+/// Append the space-separated `names` to the list `node`.
+priv fn scopes_push_names(mut s: Scopes, theme: Theme, node: u32, names: str) -> u32 {
+    let ids: Vec<u32> = []
+    scopes_intern_list(mut s, names, mut ids)
+    scopes_push_all(mut s, theme, node, ids)
+}
+
+/// The scope ids of a list, outermost first.
+priv fn scopes_path(s: Scopes, node: u32, mut out: Vec<u32>) {
+    out.clear()
+    let at = node
+    while at != ABSENT {
+        out.push(s.nodes[at].scope)
+        at = s.nodes[at].parent
+    }
+    out.reverse()
+}
+
+/// Forget every list and theme lookup, keeping the names. Needed when the theme changes.
+priv fn scopes_reset_theme(mut s: Scopes) {
+    for i in 0..s.rules_of.len() { s.rules_of[i] = ABSENT }
+    s.matched.clear()
+    s.nodes.clear()
+    s.children = Map.new()
+}

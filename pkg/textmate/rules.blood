@@ -1,0 +1,111 @@
+/// Compiled rules and the rule factory: id allocation and include resolution.
+namespace textmate
+
+@derive(Copy, Eq)
+enum RuleKind {
+    /// Registered but still being built; recursion sees this.
+    Pending
+    Match
+    IncludeOnly
+    BeginEnd
+    BeginWhile
+    Capture
+}
+
+/// One compiled rule. Capture lists hold rule ids, 0 for a group without a rule.
+struct Rule {
+    kind: RuleKind = .Pending
+    name: str = ""
+    content_name: str = ""
+    name_refs: bool = false
+    content_refs: bool = false
+    /// Scope ids of `name` and `content_name` when they need no captures.
+    name_ids: Vec<u32> = []
+    content_ids: Vec<u32> = []
+    /// The match or begin pattern, after the `\z` rewrite.
+    source: str = ""
+    /// The end or while pattern, after the `\z` rewrite.
+    end_source: str = ""
+    end_refs: bool = false
+    apply_end_last: bool = false
+    has_missing: bool = false
+    patterns: Vec<u32> = []
+    captures: Vec<u32> = []
+    end_captures: Vec<u32> = []
+    retokenize: u32 = 0u32
+    source_id: u32 = 4_294_967_295u32
+    end_id: u32 = 4_294_967_295u32
+    scanner: u32 = 4_294_967_295u32
+    while_scanner: u32 = 4_294_967_295u32
+}
+
+/// One level of a repository chain. A rule's own `repository` shadows its parents'.
+@derive(Copy)
+struct Env {
+    repo: u32
+    parent: u32
+    instance: u32
+    /// `$base`, the same along a chain.
+    base_instance: u32
+    base_rule: u32
+}
+
+/// One grammar's private copy of a raw grammar; rule ids are cached per instance.
+@derive(Copy)
+struct Instance { grammar: u32, env: u32 }
+
+/// State of the rule factory for one top-level grammar.
+struct Compiler {
+    envs: Vec<Env> = []
+    instances: Vec<Instance> = []
+    /// Scope name to instance, for included grammars.
+    included: Map<str, u32> = []
+    /// (instance, raw rule) to rule id.
+    compiled: Map<u64, u32> = []
+}
+
+/// A raw rule of one instance.
+@derive(Copy)
+struct Desc { instance: u32, raw: u32 }
+
+priv fn new_instance(mut c: Compiler, raw: RawStore, grammar: u32, base: Option<Desc>) -> u32 {
+    let instance = c.instances.len().to_u32()
+    let own = Desc { instance, raw: raw.grammars[grammar].self_rule }
+    let from = base ?? own
+    let env = c.envs.len().to_u32()
+    c.envs.push(Env {
+        repo: raw.grammars[grammar].repo,
+        parent: ABSENT,
+        instance,
+        base_instance: from.instance,
+        base_rule: from.raw,
+    })
+    c.instances.push(Instance { grammar, env })
+    instance
+}
+
+/// The instance for an included scope name, created with `base` as its `$base` on first use.
+priv fn external_instance(mut c: Compiler, raw: RawStore, scope_name: str, base: Option<Desc>) -> Option<u32> {
+    if c.included.get_view(scope_name) is .Some(found) { return .Some(found) }
+    let .Some(grammar) = raw.by_scope.get_view(scope_name) else { return .None }
+    let instance = new_instance(mut c, raw, grammar, base)
+    c.included.insert(scope_name.clone(), instance)
+    .Some(instance)
+}
+
+priv fn lookup_name(c: Compiler, raw: RawStore, env: u32, name: str) -> Option<Desc> {
+    let instance = c.envs[env].instance
+    if name == "$$self" {
+        let grammar = c.instances[instance].grammar
+        return .Some(Desc { instance, raw: raw.grammars[grammar].self_rule })
+    }
+    if name == "$$base" { return .Some(Desc { instance: c.envs[env].base_instance, raw: c.envs[env].base_rule }) }
+    let at = env
+    while at != ABSENT {
+        if raw.repos[c.envs[at].repo].get_view_str(name) is .Some(found) {
+            return .Some(Desc { instance, raw: found })
+        }
+        at = c.envs[at].parent
+    }
+    .None
+}
