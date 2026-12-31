@@ -29,6 +29,8 @@ struct Rule {
     end_refs: bool = false
     apply_end_last: bool = false
     has_missing: bool = false
+    /// Set while this rule's children are gathered, so that rules including each other end.
+    collecting: bool = false
     patterns: Vec<u32> = []
     captures: Vec<u32> = []
     end_captures: Vec<u32> = []

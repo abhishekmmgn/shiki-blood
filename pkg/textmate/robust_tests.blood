@@ -152,3 +152,17 @@ test "the real matcher gives the same tokens after a trim" {
     assert tokens.len() == first.len()
     for i in 0..tokens.len() { assert tokens[i] == first[i] }
 }
+
+test "rules that only include each other end cleanly" {
+    let settings: Vec<ThemeSetting> = []
+    settings.push(colored(scope_list("keyword")))
+    let r = Registry.new("#ffffff", "#000000", settings)
+    r.add_grammar(r##"{"name":"loop","scopeName":"source.loop","patterns":[{"include":"#a"},{"match":"x","name":"keyword.x"}],"repository":{"a":{"patterns":[{"include":"#b"}]},"b":{"patterns":[{"include":"#a"}]}}}"##)?
+    let g = r.grammar("loop") ?? 99u64
+    let out: Vec<LineToken> = []
+    let _ = r.append_line(g, "ax", State.initial(), mut out)?
+    // "x" is still found after the loop, and has the keyword color.
+    assert out.len() == 2
+    assert out[1].lo == 1u32
+    assert out[1].foreground() != out[0].foreground()
+}

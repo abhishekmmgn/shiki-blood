@@ -90,8 +90,16 @@ priv fn collect_patterns<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u
     if kind is .Match | .BeginEnd | .BeginWhile {
         ids.push(source_id(mut cx, mut g, rule)?)
         rules.push(rule)
-    } else if kind is .IncludeOnly {
-        collect_children(mut cx, mut g, rule, mut ids, mut rules)?
+    } else if kind is .IncludeOnly && !g.build.rules[rule].collecting {
+        // A rule that reaches itself again adds nothing new. vscode-textmate throws a RangeError here.
+        g.build.rules[rule].collecting = true
+        collect_children(mut cx, mut g, rule, mut ids, mut rules) catch {
+            PatternError { pattern, at, why } => {
+                g.build.rules[rule].collecting = false
+                fail PatternError { pattern: pattern.clone(), at, why: why.clone() }
+            }
+        }
+        g.build.rules[rule].collecting = false
     }
 }
 
