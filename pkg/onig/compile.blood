@@ -82,7 +82,7 @@ priv fn single(mut sets: Sets, t: Ast, id: u32) -> Option<u32> {
         Node.Lit { off, len } => {
             let s = scalar_at(t.text, off.to_u64())
             if s.1 != len { return .None }
-            let d = draft_new(false)
+            let d = draft_new()
             draft_range(mut d, s.0, s.0)
             .Some(sets_add(mut sets, d, false, NONE))
         }

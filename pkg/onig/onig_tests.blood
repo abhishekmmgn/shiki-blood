@@ -74,3 +74,12 @@ test "refuses what it cannot compile" {
     assert one("(a", "a") == "bad"
     assert one("*a", "a") == "bad"
 }
+
+test "case is folded on the whole class, after its parts" {
+    assert one("(?i)[\\w&&[^b]]", "b") == "0: 0-1"
+    assert one("(?i)[^b]", "B") == "none"
+    assert one("(?i)[a&&[A]]", "a") == "none"
+    assert one("(?i)[^\\Wb]", "B") == "none"
+    assert one("(?i)[[:upper:]]", "a") == "0: 0-1"
+    assert one("(?i)\\p{upper}", "a") == "none"
+}

@@ -187,8 +187,9 @@ priv fn scalar_at(s: [u8], at: u64) -> (u32, u64) {
 /// A literal character, or a two-case set when case is ignored and the character has two cases.
 priv fn literal(mut t: Ast, mut sets: Sets, fold: bool, c: u32) -> u32 {
     if fold && (other_case(c) != c || ((c | 32) >= 97 && (c | 32) <= 122) || c == 0x17F || c == 0x212A) {
-        let d = draft_new(true)
+        let d = draft_new()
         draft_range(mut d, c, c)
+        draft_fold(mut d)
         return ast_add(mut t, Node.One { set: sets_add(mut sets, d, false, NONE) })
     }
     let off = t.text.len().to_u32()
@@ -198,13 +199,13 @@ priv fn literal(mut t: Ast, mut sets: Sets, fold: bool, c: u32) -> u32 {
 }
 
 priv fn class_node(mut t: Ast, mut sets: Sets, table: Table, neg: bool) -> u32 {
-    let d = draft_new(false)
+    let d = draft_new()
     draft_table(mut d, table, neg)
     ast_add(mut t, Node.One { set: sets_add(mut sets, d, false, NONE) })
 }
 
 priv fn hex_node(mut t: Ast, mut sets: Sets, neg: bool) -> u32 {
-    let d = draft_new(false)
+    let d = draft_new()
     draft_hex(mut d)
     ast_add(mut t, Node.One { set: sets_add(mut sets, d, neg, NONE) })
 }

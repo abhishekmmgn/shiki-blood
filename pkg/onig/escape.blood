@@ -177,7 +177,7 @@ priv fn parse_class(src: [u8], mut r: Reader, mut sets: Sets) -> u32 fails { Bad
     r.at += 1
     let neg = peek(src, r, 0) == '^'
     if neg { r.at += 1 }
-    let d = draft_new(r.fold)
+    let d = draft_new()
     let both = NONE
     let first = true
     while true {
@@ -187,20 +187,32 @@ priv fn parse_class(src: [u8], mut r: Reader, mut sets: Sets) -> u32 fails { Bad
         first = false
         if c == '[' && peek(src, r, 1) == ':' && posix(src, mut r, mut d) { continue }
         if c == '[' {
+            let fold = r.fold
+            // Only the outermost class folds case.
+            r.fold = false
             let sub = parse_class(src, mut r, mut sets)?
+            r.fold = fold
             draft_sub(mut d, sets, sub)
             continue
         }
         if c == '&' && peek(src, r, 1) == '&' {
             r.at += 2
             both = sets_add(mut sets, d, false, both)
-            d = draft_new(r.fold)
+            d = draft_new()
             continue
         }
         class_member(src, mut r, mut d)?
     }
     r.at += 1
     r.depth -= 1
+    if r.fold && both != NONE {
+        // Intersect first, then fold what is left.
+        let all = sets_add(mut sets, d, false, both)
+        d = draft_new()
+        draft_sub(mut d, sets, all)
+        both = NONE
+    }
+    if r.fold { draft_fold(mut d) }
     sets_add(mut sets, d, neg, both)
 }
 

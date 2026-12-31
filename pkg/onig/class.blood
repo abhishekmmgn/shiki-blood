@@ -116,45 +116,43 @@ priv fn has_wide(s: Sets, id: u32, c: u32) -> bool {
 }
 
 /// A set under construction.
-priv struct Draft { lo: u64, hi: u64, items: Vec<Item>, fold: bool }
+priv struct Draft { lo: u64, hi: u64, items: Vec<Item> }
 
-priv fn draft_new(fold: bool) -> Draft { Draft { lo: 0, hi: 0, items: Vec.new<Item>(), fold } }
+priv fn draft_new() -> Draft { Draft { lo: 0, hi: 0, items: Vec.new<Item>() } }
 
-priv fn draft_bit(mut d: Draft, c: u32) {
-    if c < 64 { d.lo |= 1u64 << c } else { d.hi |= 1u64 << (c - 64) }
-}
-
-/// Add `lo..=hi`, plus the other case of each letter when the draft ignores case.
+/// Add `lo..=hi`.
 priv fn draft_range(mut d: Draft, lo: u32, hi: u32) {
     let c = lo
     while c <= hi && c < 128 {
-        draft_bit(mut d, c)
-        if d.fold && c < 128 {
-            let low = c | 32
-            if low >= 97 && low <= 122 {
-                draft_bit(mut d, c ^ 32)
-                // The two characters outside ASCII that fold into it: long s and the Kelvin sign.
-                if low == 115 { d.items.push(Item.Range { lo: 0x17F, hi: 0x17F }) }
-                if low == 107 { d.items.push(Item.Range { lo: 0x212A, hi: 0x212A }) }
-            }
-        }
+        if c < 64 { d.lo |= 1u64 << c } else { d.hi |= 1u64 << (c - 64) }
         c += 1
     }
-    if hi < 128 { return }
-    d.items.push(Item.Range { lo: std.num.max(lo, 128u32), hi })
-    if !d.fold { return }
-    if lo <= 0x17F && hi >= 0x17F {
-        draft_bit(mut d, 83)
-        draft_bit(mut d, 115)
+    if hi >= 128 { d.items.push(Item.Range { lo: std.num.max(lo, 128u32), hi }) }
+}
+
+const LETTER_S: u64 = 0x0008_0000_0008_0000u64
+const LETTER_K: u64 = 0x0000_0800_0000_0800u64
+
+/// Add the other case of everything in the draft. Oniguruma folds a class once, after its parts are combined and
+/// before the outermost `^` applies: `(?i)[a&&A]` is empty and `(?i)[\w&&[^b]]` contains `b`.
+priv fn draft_fold(mut d: Draft) {
+    for i in 0..d.items.len() {
+        match d.items[i] {
+            Item.Range { lo, hi } => {
+                // Long s and the Kelvin sign fold into ASCII.
+                if lo <= 0x17F && hi >= 0x17F { d.hi |= LETTER_S }
+                if lo <= 0x212A && hi >= 0x212A { d.hi |= LETTER_K }
+                let other = other_case(lo)
+                if lo == hi && other != lo { d.items.push(Item.Range { lo: other, hi: other }) }
+            }
+            Item.In { table: Table.Upper } => { d.items.push(Item.In { table: Table.Lower }) }
+            Item.In { table: Table.Lower } => { d.items.push(Item.In { table: Table.Upper }) }
+            _ => {}
+        }
     }
-    if lo <= 0x212A && hi >= 0x212A {
-        draft_bit(mut d, 75)
-        draft_bit(mut d, 107)
-    }
-    if lo == hi {
-        let other = other_case(lo)
-        if other != lo { d.items.push(Item.Range { lo: other, hi: other }) }
-    }
+    d.hi |= ((d.hi & UPPER_HI) << 32) | ((d.hi & LOWER_HI) >> 32)
+    if d.hi & LETTER_S != 0 { d.items.push(Item.Range { lo: 0x17F, hi: 0x17F }) }
+    if d.hi & LETTER_K != 0 { d.items.push(Item.Range { lo: 0x212A, hi: 0x212A }) }
 }
 
 /// The other case of a letter above U+007F in the regular Latin, Greek and Cyrillic blocks; else `c`.
