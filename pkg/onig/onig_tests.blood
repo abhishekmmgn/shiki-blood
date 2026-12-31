@@ -1,0 +1,9 @@
+namespace onig
+
+test "an empty scanner finds nothing" {
+    let s: Scanner = Scanner.new(Vec.new<str>())?
+    let scratch: Scratch = Scratch.new()
+    let caps: Vec<Span> = Vec.new<Span>()
+    let line: str = "abc\n"
+    assert s.find(line, 1u64, 0u64, mut scratch, mut caps).is_none()
+}
