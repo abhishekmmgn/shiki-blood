@@ -1,0 +1,267 @@
+/// A compiled theme: the color map and the scope trie.
+namespace textmate
+
+/// One rule of the trie. `font_style` -1 and color 0 mean not set.
+@derive(Copy)
+struct TrieRule { depth: u32, parents: u32, font_style: i64, fg: u32, bg: u32 }
+
+struct TrieElement {
+    main: TrieRule
+    with_parents: Vec<TrieRule> = []
+    children: Map<str, u32> = []
+}
+
+/// The part of a theme the tokenizer uses. `colors[0]` is unused; token metadata indexes into it.
+pub struct Theme {
+    colors: Vec<str>
+    priv ids: Map<str, u32>
+    priv default_style: i64
+    priv default_fg: u32
+    priv default_bg: u32
+    priv elements: Vec<TrieElement>
+    /// Parent scope lists, nearest first. List 0 is empty.
+    priv parents: Vec<Vec<str>>
+}
+
+/// One theme rule for one scope selector, before sorting.
+struct ParsedRule {
+    scope: str
+    parents: Vec<str>
+    index: u64
+    font_style: i64
+    fg: str
+    bg: str
+}
+
+priv fn is_hex_color(s: str) -> bool {
+    let b: [u8] = s
+    let n = b.len()
+    if n != 4u64 && n != 5u64 && n != 7u64 && n != 9u64 { return false }
+    if b[0u64] != '#' { return false }
+    for i in 1..n {
+        let c = b[i]
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+    }
+    true
+}
+
+priv fn hex_or_empty(value: Option<str>) -> str {
+    if value is .Some(s) && is_hex_color(s) { return s.clone() }
+    ""
+}
+
+priv fn parse_font_style(value: Option<str>) -> i64 {
+    let .Some(text) = value else { return -1 }
+    let style: i64 = 0
+    for word in text.split(" ") {
+        match word {
+            "italic" => { style |= 1 }
+            "bold" => { style |= 2 }
+            "underline" => { style |= 4 }
+            "strikethrough" => { style |= 8 }
+            _ => {}
+        }
+    }
+    style
+}
+
+priv fn parse_selector_rule(selector: str, index: u64, setting: ThemeSetting) -> ParsedRule {
+    let segments = selector.trim().split(" ")
+    let last = segments.len() - 1u64
+    let parents: Vec<str> = []
+    for i in 0..last { parents.push(segments[last - 1u64 - i].clone()) }
+    ParsedRule {
+        scope: segments[last].clone(),
+        parents: move parents,
+        index,
+        font_style: parse_font_style(setting.font_style),
+        fg: hex_or_empty(setting.foreground),
+        bg: hex_or_empty(setting.background),
+    }
+}
+
+/// Order of parent lists: no list first, then shorter lists, then by text.
+priv fn compare_parents(a: Vec<str>, b: Vec<str>) -> std.Ordering {
+    if a.len() != b.len() { return a.len().cmp(b.len()) }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return if a[i] < b[i] { .Less } else { .Greater } }
+    }
+    .Equal
+}
+
+priv fn compare_rules(a: ParsedRule, b: ParsedRule) -> std.Ordering {
+    if a.scope != b.scope { return if a.scope < b.scope { .Less } else { .Greater } }
+    let by_parents = compare_parents(a.parents, b.parents)
+    if by_parents is .Equal { a.index.cmp(b.index) } else { by_parents }
+}
+
+/// The rules of a theme in trie insertion order. The first setting is Shiki's scope-less default.
+priv fn parse_theme(fg: str, bg: str, settings: Vec<ThemeSetting>) -> Vec<ParsedRule> {
+    let rules: Vec<ParsedRule> = []
+    // `normalizeTheme` puts a scope-less entry first when the theme has none.
+    let shift: u64 = 0
+    if settings.is_empty() || !settings[0u64].scopes.is_empty() {
+        let fallback = ThemeSetting {
+            scopes: [],
+            font_style: .None,
+            foreground: .Some(fg.clone()),
+            background: .Some(bg.clone()),
+        }
+        rules.push(parse_selector_rule("", 0u64, fallback))
+        shift = 1
+    }
+    for i in 0..settings.len() {
+        if settings[i].scopes.is_empty() {
+            rules.push(parse_selector_rule("", i + shift, settings[i]))
+        }
+        for selector in settings[i].scopes { rules.push(parse_selector_rule(selector, i + shift, settings[i])) }
+    }
+    rules.sort_by { a, b => compare_rules(a, b) }
+    rules
+}
+
+priv fn theme_color_id(mut t: Theme, color: str) -> u32 {
+    if color.is_empty() { return 0u32 }
+    let upper = std.text.ascii_upper_str(color)
+    if t.ids.get_view(upper) is .Some(id) { return id }
+    let id = t.colors.len().to_u32()
+    t.colors.push(upper.clone())
+    t.ids.insert(move upper, id)
+    id
+}
+
+/// Compile a theme from Shiki's normalized `fg`, `bg` and `settings`.
+pub fn Theme.new(fg: str, bg: str, settings: Vec<ThemeSetting>) -> Theme {
+    let rules = parse_theme(fg, bg, settings)
+    let colors: Vec<str> = []
+    colors.push("")
+    let parents: Vec<Vec<str>> = []
+    parents.push([])
+    let t: Theme = Theme {
+        colors: move colors,
+        ids: Map.new(),
+        default_style: 0,
+        default_fg: 0u32,
+        default_bg: 0u32,
+        elements: [],
+        parents: move parents,
+    }
+    let style: i64 = 0
+    let default_fg = "#000000"
+    let default_bg = "#ffffff"
+    let first: u64 = 0
+    while first < rules.len() && rules[first].scope.is_empty() {
+        if rules[first].font_style != -1 { style = rules[first].font_style }
+        if !rules[first].fg.is_empty() { default_fg = rules[first].fg.clone() }
+        if !rules[first].bg.is_empty() { default_bg = rules[first].bg.clone() }
+        first += 1
+    }
+    t.default_style = style
+    t.default_fg = theme_color_id(mut t, default_fg)
+    t.default_bg = theme_color_id(mut t, default_bg)
+    t.elements.push(TrieElement { main: TrieRule { depth: 0u32, parents: 0u32, font_style: -1, fg: 0u32, bg: 0u32 } })
+    for i in first..rules.len() {
+        let fg_id = theme_color_id(mut t, rules[i].fg)
+        let bg_id = theme_color_id(mut t, rules[i].bg)
+        let list: u32 = 0
+        if !rules[i].parents.is_empty() {
+            list = t.parents.len().to_u32()
+            t.parents.push(rules[i].parents.clone())
+        }
+        let rule = TrieRule { depth: 0u32, parents: list, font_style: rules[i].font_style, fg: fg_id, bg: bg_id }
+        theme_insert(mut t, 0u64, rules[i].scope, rule)
+    }
+    t
+}
+
+priv fn split_head(scope: str) -> (str, str) {
+    let dot = scope.find(".") catch { std.NotFound {} => return (scope.clone(), "") }
+    (scope[0u64..dot].clone(), scope[dot + 1u64..].clone())
+}
+
+priv fn theme_insert(mut t: Theme, at: u64, scope: str, rule: TrieRule) {
+    if scope.is_empty() {
+        theme_insert_here(mut t, at, rule)
+        return
+    }
+    let (head, tail) = split_head(scope)
+    let child: u64 = 0
+    if t.elements[at].children.get_view(head) is .Some(found) {
+        child = found.to_u64()
+    } else {
+        child = t.elements.len()
+        let element = TrieElement { main: t.elements[at].main, with_parents: t.elements[at].with_parents.clone() }
+        t.elements.push(move element)
+        t.elements[at].children.insert(move head, child.to_u32())
+    }
+    theme_insert(mut t, child, tail, TrieRule { depth: rule.depth + 1u32, ..rule })
+}
+
+priv fn overwrite(mut target: TrieRule, rule: TrieRule) {
+    if target.depth <= rule.depth { target.depth = rule.depth }
+    if rule.font_style != -1 { target.font_style = rule.font_style }
+    if rule.fg != 0u32 { target.fg = rule.fg }
+    if rule.bg != 0u32 { target.bg = rule.bg }
+}
+
+priv fn theme_insert_here(mut t: Theme, at: u64, rule: TrieRule) {
+    if rule.parents == 0u32 {
+        overwrite(mut t.elements[at].main, rule)
+        return
+    }
+    for i in 0..t.elements[at].with_parents.len() {
+        let other = t.elements[at].with_parents[i].parents
+        if compare_parents(t.parents[other], t.parents[rule.parents]) is .Equal {
+            overwrite(mut t.elements[at].with_parents[i], rule)
+            return
+        }
+    }
+    let main = t.elements[at].main
+    let added = rule
+    if added.font_style == -1 { added.font_style = main.font_style }
+    if added.fg == 0u32 { added.fg = main.fg }
+    if added.bg == 0u32 { added.bg = main.bg }
+    t.elements[at].with_parents.push(added)
+}
+
+/// Negative when `a` is the more specific rule.
+priv fn theme_specificity(t: Theme, a: TrieRule, b: TrieRule) -> i64 {
+    if a.depth != b.depth { return b.depth.to_i64() - a.depth.to_i64() }
+    let an = t.parents[a.parents].len()
+    let bn = t.parents[b.parents].len()
+    let i: u64 = 0
+    let j: u64 = 0
+    loop {
+        if i < an && t.parents[a.parents][i] == ">" { i += 1 }
+        if j < bn && t.parents[b.parents][j] == ">" { j += 1 }
+        if i >= an || j >= bn { break }
+        let diff = t.parents[b.parents][j].len().to_i64() - t.parents[a.parents][i].len().to_i64()
+        if diff != 0 { return diff }
+        i += 1
+        j += 1
+    }
+    bn.to_i64() - an.to_i64()
+}
+
+/// The rules that can apply to `scope`, most specific first.
+priv fn theme_rules_for(t: Theme, scope: str) -> Vec<TrieRule> {
+    let at: u64 = 0
+    let rest = scope.clone()
+    while !rest.is_empty() {
+        let (head, tail) = split_head(rest)
+        let .Some(child) = t.elements[at].children.get_view(head) else { break }
+        at = child.to_u64()
+        rest = tail
+    }
+    let rules = t.elements[at].with_parents.clone()
+    rules.push(t.elements[at].main)
+    // A stable insertion sort, like JavaScript's on short arrays.
+    for i in 1..rules.len() {
+        let j = i
+        while j > 0u64 && theme_specificity(t, rules[j], rules[j - 1u64]) < 0 {
+            rules.swap(j - 1u64, j)
+            j -= 1
+        }
+    }
+    rules
+}

@@ -1,0 +1,26 @@
+/// TextMate grammars and themes: the types shared by the tokenizer and the renderer.
+namespace textmate
+
+/// One entry of a theme's `settings`, after Shiki's `normalizeTheme`.
+pub struct ThemeSetting {
+    scopes: Vec<str>
+    font_style: Option<str>
+    foreground: Option<str>
+    background: Option<str>
+}
+
+/// One token of a line: byte range `lo..hi` in the line, and vscode-textmate's packed metadata.
+@derive(Copy, Eq)
+pub struct LineToken { lo: u32, hi: u32, meta: u32 }
+
+/// Index into the theme's color map.
+pub fn LineToken.foreground(t: LineToken) -> u32 { (t.meta >> 15u32) & 511u32 }
+
+/// Font style bits: 1 italic, 2 bold, 4 underline, 8 strikethrough.
+pub fn LineToken.font_style(t: LineToken) -> u32 { (t.meta >> 11u32) & 15u32 }
+
+test "metadata unpacks" {
+    let t: LineToken = LineToken { lo: 0u32, hi: 1u32, meta: (7u32 << 15u32) | (3u32 << 11u32) }
+    assert t.foreground() == 7u32
+    assert t.font_style() == 3u32
+}

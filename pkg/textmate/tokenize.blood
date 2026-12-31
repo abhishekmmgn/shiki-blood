@@ -1,0 +1,215 @@
+/// The tokenizing loop: while conditions, rule and injection matching, push and pop.
+namespace textmate
+
+priv fn take_caps<M>(mut cx: Context<M>) -> Vec<onig.Span> {
+    cx.spare.pop() ?? Vec.new<onig.Span>()
+}
+
+priv fn injection_applies<M>(mut cx: Context<M>, mut g: Grammar, index: u64, node: u32) -> bool {
+    let key = (node.to_u64() << 32u64) | index
+    if g.injection_cache.get_view(key) is .Some(hit) { return hit }
+    scopes_path(cx.scopes, node, mut cx.path)
+    let hit = selectors_matches(g.selectors, g.injections[index].matcher.root, cx.path, cx.scopes.names)
+    g.injection_cache.insert(key, hit)
+    hit
+}
+
+/// The earliest injection match. Returns its rule and whether it has `L:` priority.
+priv fn match_injections<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], line_id: u64, is_first: bool, pos: u64, top: u32, at_anchor: bool, mut best: Vec<onig.Span>) -> Option<(u32, bool)> fails { PatternError } {
+    let caps = take_caps(mut cx)
+    let node = cx.frames[top].content_scopes
+    let rating: u64 = 18_446_744_073_709_551_615u64
+    let rule: u32 = 0
+    let first = false
+    let found = false
+    for i in 0..g.injections.len() {
+        if !injection_applies(mut cx, mut g, i, node) { continue }
+        let list = rule_list(mut cx, mut g, g.injections[i].rule, ABSENT)?
+        let .Some(matched) = search(mut cx, g, list, line, line_id, pos, is_first, at_anchor, mut caps) else { continue }
+        let start = caps[0u64].lo.to_u64()
+        if start >= rating { continue }
+        rating = start
+        std.mem.swap(mut caps, mut best)
+        rule = matched
+        first = g.injections[i].matcher.priority == -1
+        found = true
+        if rating == pos { break }
+    }
+    cx.spare.push(move caps)
+    if found { .Some((rule, first)) } else { .None }
+}
+
+/// The next match for the stack top, or an injection that begins earlier. Fills `caps`.
+priv fn next_match<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], line_id: u64, is_first: bool, pos: u64, top: u32, anchor: u64, mut caps: Vec<onig.Span>) -> Option<u32> fails { PatternError } {
+    let at_anchor = pos == anchor
+    let list = rule_list(mut cx, mut g, cx.frames[top].rule, cx.frames[top].end_source)?
+    let matched = search(mut cx, g, list, line, line_id, pos, is_first, at_anchor, mut caps)
+    if g.injections.is_empty() { return matched }
+    let best = take_caps(mut cx)
+    let injected = match_injections(mut cx, mut g, line, line_id, is_first, pos, top, at_anchor, mut best)?
+    let result = matched
+    if injected is .Some(hit) {
+        let wins = matched.is_none() || best[0u64].lo < caps[0u64].lo || (hit.1 && best[0u64].lo == caps[0u64].lo)
+        if wins {
+            std.mem.swap(mut caps, mut best)
+            result = .Some(hit.0)
+        }
+    }
+    cx.spare.push(move best)
+    result
+}
+
+/// Where a line's matching starts after its while conditions.
+@derive(Copy)
+struct LineStart { top: u32, pos: u64, anchor: u64, is_first: bool }
+
+/// Require each open begin/while rule to match again, outermost first; pop from the first that does not.
+priv fn check_while<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], line_id: u64, start: LineStart) -> LineStart fails { PatternError } {
+    let at = start
+    if cx.frames[at.top].captured_eol { at.anchor = 0 }
+    cx.while_frames.clear()
+    let node = at.top
+    while node != ABSENT {
+        if g.build.rules[cx.frames[node].rule].kind is .BeginWhile { cx.while_frames.push(node) }
+        node = cx.frames[node].parent
+    }
+    let caps = take_caps(mut cx)
+    let count = cx.while_frames.len()
+    for i in 0..count {
+        let frame = cx.while_frames[count - 1u64 - i]
+        let rule = cx.frames[frame].rule
+        let list = while_list(mut cx, mut g, rule, cx.frames[frame].end_source)?
+        let found = search(mut cx, g, list, line, line_id, at.pos, at.is_first, at.pos == at.anchor, mut caps)
+        if found is .Some(mark) && mark == WHILE_MARK {
+            let lo = caps[0u64].lo.to_u64()
+            let hi = caps[0u64].hi.to_u64()
+            produce(mut cx, mut g, frame, lo)
+            handle_captures(mut cx, mut g, line, line_id, at.is_first, frame, rule, true, caps)?
+            produce(mut cx, mut g, frame, hi)
+            at.anchor = hi
+            if hi > at.pos {
+                at.pos = hi
+                at.is_first = false
+            }
+        } else {
+            at.top = cx.frames[frame].parent
+            break
+        }
+    }
+    cx.spare.push(move caps)
+    at
+}
+
+/// Push the scopes of a rule's name, filling capture references from `caps`.
+priv fn push_name<M>(mut cx: Context<M>, g: Grammar, rule: u32, node: u32, line: [u8], caps: Vec<onig.Span>) -> u32 {
+    if g.build.rules[rule].name.is_empty() { return node }
+    if !g.build.rules[rule].name_refs { return scopes_push_all(mut cx.scopes, cx.theme, node, g.build.rules[rule].name_ids) }
+    let name = replace_name_refs(g.build.rules[rule].name, line, caps)
+    scopes_push_names(mut cx.scopes, cx.theme, node, name)
+}
+
+priv fn push_content_name<M>(mut cx: Context<M>, g: Grammar, rule: u32, node: u32, line: [u8], caps: Vec<onig.Span>) -> u32 {
+    if g.build.rules[rule].content_name.is_empty() { return node }
+    if !g.build.rules[rule].content_refs { return scopes_push_all(mut cx.scopes, cx.theme, node, g.build.rules[rule].content_ids) }
+    let name = replace_name_refs(g.build.rules[rule].content_name, line, caps)
+    scopes_push_names(mut cx.scopes, cx.theme, node, name)
+}
+
+/// Whether a frame entered at the same position as `pushed` already runs the same rule.
+priv fn same_rule_as(frames: Vec<Frame>, before: u32, pushed: u32) -> bool {
+    let at = before
+    while at != ABSENT && frames[at].enter_pos == frames[pushed].enter_pos {
+        if frames[at].rule == frames[pushed].rule { return true }
+        at = frames[at].parent
+    }
+    false
+}
+
+/// Open the matched rule on a new frame. Returns the new top and whether the line is finished.
+priv fn enter_rule<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], line_id: u64, at: LineStart, rule: u32, caps: Vec<onig.Span>) -> (u32, bool) fails { PatternError } {
+    let before = at.top
+    let end = caps[0u64].hi.to_u64()
+    let advanced = end > at.pos
+    let name_node = push_name(mut cx, g, rule, cx.frames[before].content_scopes, line, caps)
+    let frame = Frame {
+        parent: before,
+        rule,
+        enter_pos: at.pos.to_u32(),
+        anchor_pos: if at.anchor > ABSENT.to_u64() { ABSENT } else { at.anchor.to_u32() },
+        captured_eol: end == line.len(),
+        end_source: ABSENT,
+        name_scopes: name_node,
+        content_scopes: name_node,
+        state: 0u32,
+    }
+    let top = push_frame(mut cx.frames, frame)
+    let kind = g.build.rules[rule].kind
+    handle_captures(mut cx, mut g, line, line_id, at.is_first, top, rule, false, caps)?
+    produce(mut cx, mut g, top, end)
+    if kind is .BeginEnd | .BeginWhile {
+        frame.content_scopes = push_content_name(mut cx, g, rule, name_node, line, caps)
+        if g.build.rules[rule].end_refs {
+            let resolved = resolve_back_references(g.build.rules[rule].end_source, line, caps)
+            frame.end_source = intern_pattern(mut cx, resolved)?
+        }
+        top = push_frame(mut cx.frames, frame)
+        if !advanced && same_rule_as(cx.frames, before, top) {
+            produce(mut cx, mut g, before, line.len())
+            return (before, true)
+        }
+        return (top, false)
+    }
+    if !advanced {
+        let parent = cx.frames[before].parent
+        let outer = if parent == ABSENT { before } else { parent }
+        produce(mut cx, mut g, outer, line.len())
+        return (outer, true)
+    }
+    (before, false)
+}
+
+/// Tokenize `line` from `start.pos` with stack `start.top` and return the new top.
+priv fn tokenize_string<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], line_id: u64, start: LineStart, while_conditions: bool) -> u32 fails { PatternError } {
+    let at = start
+    let len = line.len()
+    if while_conditions { at = check_while(mut cx, mut g, line, line_id, start)? }
+    let caps = take_caps(mut cx)
+    while true {
+        let matched = next_match(mut cx, mut g, line, line_id, at.is_first, at.pos, at.top, at.anchor, mut caps)?
+        let .Some(rule) = matched else {
+            produce(mut cx, mut g, at.top, len)
+            break
+        }
+        let lo = caps[0u64].lo.to_u64()
+        let hi = caps[0u64].hi.to_u64()
+        produce(mut cx, mut g, at.top, lo)
+        if rule == END_MARK {
+            let popped = cx.frames[at.top]
+            popped.content_scopes = popped.name_scopes
+            popped.state = 0u32
+            let closed = push_frame(mut cx.frames, popped)
+            handle_captures(mut cx, mut g, line, line_id, at.is_first, closed, popped.rule, true, caps)?
+            produce(mut cx, mut g, closed, hi)
+            at.top = popped.parent
+            at.anchor = if popped.anchor_pos == ABSENT { 18_446_744_073_709_551_615u64 } else { popped.anchor_pos.to_u64() }
+            // A rule pushed and popped without advancing: keep it and give up on the line.
+            if hi <= at.pos && popped.enter_pos.to_u64() == at.pos {
+                at.top = closed
+                produce(mut cx, mut g, at.top, len)
+                break
+            }
+        } else {
+            let pushes = g.build.rules[rule].kind is .BeginEnd | .BeginWhile
+            let (top, stop) = enter_rule(mut cx, mut g, line, line_id, at, rule, caps)?
+            at.top = top
+            if stop { break }
+            if pushes { at.anchor = hi }
+        }
+        if hi > at.pos {
+            at.pos = hi
+            at.is_first = false
+        }
+    }
+    cx.spare.push(move caps)
+    at.top
+}

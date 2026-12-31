@@ -1,0 +1,86 @@
+/// Tokens checked against vscode-textmate 10.1.0 over the toy matcher.
+namespace textmate
+
+priv fn toy_settings() -> Vec<ThemeSetting> {
+    let out: Vec<ThemeSetting> = []
+    out.push(ThemeSetting { scopes: [], font_style: .None, foreground: .Some(r##"#bbbbbb"##), background: .Some(r##"#121212"##) })
+    out.push(ThemeSetting { scopes: [r##"comment"##], font_style: .Some(r##"italic"##), foreground: .Some(r##"#758575"##), background: .None })
+    out.push(ThemeSetting { scopes: [r##"keyword"##, r##"keyword.control"##], font_style: .None, foreground: .Some(r##"#4d9375"##), background: .None })
+    out.push(ThemeSetting { scopes: [r##"string"##], font_style: .None, foreground: .Some(r##"#c98a7d"##), background: .None })
+    out.push(ThemeSetting { scopes: [r##"punctuation"##], font_style: .None, foreground: .Some(r##"#666666"##), background: .None })
+    out.push(ThemeSetting { scopes: [r##"constant"##], font_style: .Some(r##"bold underline"##), foreground: .Some(r##"#c99076"##), background: .None })
+    out.push(ThemeSetting { scopes: [r##"string punctuation"##, r##"meta.block > punctuation.paren"##], font_style: .None, foreground: .Some(r##"#c98a7d77"##), background: .None })
+    out.push(ThemeSetting { scopes: [r##"meta.interp"##, r##"meta.embedded"##], font_style: .Some(r##""##), foreground: .Some(r##"#bbbbbb"##), background: .None })
+    out.push(ThemeSetting { scopes: [r##"string meta.interp keyword.control"##, r##"markup.quote keyword"##], font_style: .None, foreground: .Some(r##"#ff0000"##), background: .None })
+    out.push(ThemeSetting { scopes: [r##"entity.name"##, r##"support"##], font_style: .None, foreground: .Some(r##"#80a665"##), background: .None })
+    out
+}
+
+priv fn toy_registry() -> Registry<FakeMatcher> fails { GrammarError } {
+    let r = Registry.with_matcher(FakeMatcher {}, "#bbbbbb", "#121212", toy_settings())
+    r.add_grammar(r##"{"name":"toy","scopeName":"source.toy","patterns":[{"include":"#comment"},{"include":"#string"},{"include":"#heredoc"},{"include":"#quote"},{"include":"#block"},{"include":"#kw"},{"include":"source.other#num"},{"include":"source.other"},{"include":"#missing"},{"include":"source.absent"}],"repository":{"comment":{"match":"(//)(\\w+)?","name":"comment.line.toy","captures":{"1":{"name":"punctuation.definition.comment.toy"},"2":{"name":"meta.word.$2.toy ${2:/upcase}.x"}}},"string":{"begin":"\"","end":"\"","name":"string.quoted.toy","contentName":"meta.string-body.toy","beginCaptures":{"0":{"name":"punctuation.begin.toy"}},"endCaptures":{"0":{"name":"punctuation.end.toy"}},"patterns":[{"match":"\\\\(\\w)","name":"constant.escape.toy","captures":{"1":{"name":"keyword.escape.toy"}}},{"begin":"{","end":"}","name":"meta.interp.toy","patterns":[{"include":"$self"}]}]},"heredoc":{"begin":"<<(\\w+)","end":"\\1","name":"string.heredoc.${1:/downcase}.toy","contentName":"meta.body.$1","applyEndPatternLast":true,"patterns":[{"include":"#kw"}]},"quote":{"begin":"(>)","while":"\\G(>)","name":"markup.quote.toy","beginCaptures":{"1":{"name":"punctuation.quote.begin"}},"whileCaptures":{"1":{"name":"punctuation.quote.while"}},"patterns":[{"include":"#kw"},{"include":"#string"},{"match":"\\Gx","name":"keyword.anchored"},{"match":"\\Ax","name":"keyword.start"}]},"block":{"begin":"(\\()(\\w+)?","end":"\\)","beginCaptures":{"1":{"name":"punctuation.paren.open"},"2":{"name":"entity.name.function","patterns":[{"match":"foo","name":"support.foo"},{"include":"#kw"}]}},"endCaptures":{"0":{"name":"punctuation.paren.close"}},"name":"meta.block.toy","patterns":[{"include":"$base"},{"include":"#zero"}]},"zero":{"match":"\\G","name":"meta.zero"},"kw":{"match":"if","name":"keyword.control.toy"}}}"##)?
+    r.add_grammar(r##"{"name":"other","scopeName":"source.other","patterns":[{"include":"#num"},{"include":"#loop"},{"match":"base","name":"variable.base"},{"begin":"nest(","end":")","patterns":[{"include":"$base"}]}],"repository":{"num":{"match":"7(7)?","name":"constant.numeric.other","captures":{"1":{"name":"constant.second.other"}}},"loop":{"begin":"~","end":"~","name":"meta.tilde","patterns":[{"include":"$self"}]}},"injections":{"L:comment - punctuation":{"patterns":[{"match":"TODO","name":"keyword.todo.own"}]}}}"##)?
+    r.add_grammar(r##"{"name":"inject","scopeName":"toy.injection","injectTo":["source.toy"],"injectionSelector":"L:comment, string.quoted - (punctuation | constant)","patterns":[{"match":"TODO","name":"keyword.todo"},{"match":"//","name":"invalid.slashes"},{"match":"\"","name":"invalid.quote.injected.$0"}]}"##)?
+    r.add_grammar(r##"{"name":"late","scopeName":"toy.late","injectTo":["source"],"injectionSelector":"R:source.toy meta.block.toy","patterns":[{"match":"late","name":"keyword.late"},{"match":"if","name":"keyword.late-if"}]}"##)?
+    r
+}
+
+test "a toy grammar tokenizes like vscode-textmate" {
+    let r = toy_registry()?
+    let grammar = r.grammar("source.toy") ?? 99u64
+    let lines: Vec<str> = []
+    lines.push(r##"if //note TODO"##)
+    lines.push(r##"a "s\n{if "x"}" 77 base"##)
+    lines.push(r##""##)
+    lines.push(r##""open"##)
+    lines.push(r##"still TODO" 7"##)
+    lines.push(r##"<<END if"##)
+    lines.push(r##" ENDx if"##)
+    lines.push(r##"END if"##)
+    lines.push(r##">if "q"##)
+    lines.push(r##">x x " if"##)
+    lines.push(r##"x > x"##)
+    lines.push(r##"xx"##)
+    lines.push(r##"(foo if) (ifx late if"##)
+    lines.push(r##" late ) nest( if )"##)
+    lines.push(r##"~ 7 ~ 7 ~"##)
+    lines.push(r##"() ("##)
+    lines.push(r##")"##)
+    lines.push(r##"//"##)
+    lines.push(r##"// TODO"##)
+    lines.push(r##"<<A.b"##)
+    lines.push(r##"A if"##)
+    lines.push(r##"if\"##)
+    lines.push(r##">"##)
+    lines.push(r##""##)
+    lines.push(r##"if"##)
+    let got = fake_render(mut r, grammar, lines)?
+    assert got[0u64] == "0-2:33752065 2-3:33588225 3-5:33819905 5-9:33656065 9-14:33588225"
+    assert got[1u64] == "0-2:33588225 2-3:33850881 3-4:33883649 4-5:33699329 5-6:33764865 6-7:33588737 7-9:33785345 9-10:33588737 10-11:33850881 11-12:33883649 12-13:33850881 13-14:33588737 14-15:33850881 15-16:33588225 16-18:33698817 18-23:33588225"
+    assert got[2u64] == "0-0:33588225"
+    assert got[3u64] == "0-1:33850881 1-5:33883649"
+    assert got[4u64] == "0-6:33883649 6-10:33752577 10-11:33850881 11-12:33588225 12-13:33698817"
+    assert got[5u64] == "0-6:33883649 6-8:33752577"
+    assert got[6u64] == "0-4:33883649 4-6:33588225 6-8:33752065"
+    assert got[7u64] == "0-4:33588225 4-6:33752065"
+    assert got[8u64] == "0-1:33817601 1-3:33752065 3-4:33588225 4-5:33850881 5-6:33883649"
+    assert got[9u64] == "0-1:33817601 1-2:33784833 2-5:33588225 5-6:33850881 6-9:33883649"
+    assert got[10u64] == "0-2:33588225 2-3:33817601 3-5:33588225"
+    assert got[11u64] == "0-2:33588225"
+    assert got[12u64] == "0-1:33850369 1-4:33719297 4-21:33588225"
+    assert got[13u64] == "0-12:33588225 12-13:33850369 13-18:33588225"
+    assert got[14u64] == "0-2:33588225 2-3:33698817 3-6:33588225 6-7:33698817 7-9:33588225"
+    assert got[15u64] == "0-4:33588225"
+    assert got[16u64] == "0-1:33588225"
+    assert got[17u64] == "0-2:33588225"
+    assert got[18u64] == "0-7:33588225"
+    assert got[19u64] == "0-5:33588225"
+    assert got[20u64] == "0-4:33588225"
+    assert got[21u64] == "0-3:33588225"
+    assert got[22u64] == "0-1:33588225"
+    assert got[23u64] == "0-0:33588225"
+    assert got[24u64] == "0-2:33588225"
+    let colors: Vec<str> = []
+    for c in r.colors() { colors.push(c.clone()) }
+    assert std.text.join(colors, " ") == " #BBBBBB #121212 #758575 #C99076 #80A665 #4D9375 #FF0000 #666666 #C98A7D77 #C98A7D"
+}

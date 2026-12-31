@@ -1,0 +1,7 @@
+Package {
+    name: "render"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "textmate", source: .Path { path: "../textmate" }, caps: [] }
+    ]
+}

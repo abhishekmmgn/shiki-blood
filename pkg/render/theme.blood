@@ -1,0 +1,297 @@
+namespace render
+
+const DEFAULT_THEME_TYPE: str = "dark"
+
+/// Reads a theme's JSON and applies Shiki's `normalizeTheme` to it.
+///
+/// Each `ThemeSetting.scopes` is already split the way vscode-textmate's `parseTheme` splits a scope:
+/// a string loses its outer commas and is split at the others, an array is kept, and a missing
+/// scope is `[""]`. Entries without a `settings` object are left out, as `parseTheme` skips them.
+pub fn theme_from_json(json: [u8]) -> Theme fails { std.json.Bad } {
+    let root = std.json.Value.parse_bytes(json)?
+    let kind = string_field(root, "type")
+    if kind == "" {
+        kind = DEFAULT_THEME_TYPE.clone()
+    }
+    let replacements: Vec<Replacement> = []
+    if root.get_view("colorReplacements") is .Some(object) {
+        add_replacements(mut replacements, object)
+    }
+    let list = settings_list(root)
+    let entries: Vec<textmate.ThemeSetting> = []
+    let fg = string_field(root, "fg")
+    let bg = string_field(root, "bg")
+    if fg == "" || bg == "" {
+        if global_setting(list) is .Some(index) {
+            let found = entry_at(list, index)
+            if found.0 != "" { fg = found.0.clone() }
+            if found.1 != "" { bg = found.1.clone() }
+        }
+        if fg == "" { fg = editor_color(root, "editor.foreground") }
+        if bg == "" { bg = editor_color(root, "editor.background") }
+        let light = kind == "light"
+        if fg == "" { fg = if light { "#333333" } else { "#bbbbbb" } }
+        if bg == "" { bg = if light { "#fffffe" } else { "#1e1e1e" } }
+    }
+    if !starts_with_global_entry(list) {
+        entries.push(textmate.ThemeSetting {
+            scopes: [""],
+            font_style: .None,
+            foreground: .Some(fg.clone()),
+            background: .Some(bg.clone()),
+        })
+    }
+    read_entries(mut entries, list)
+    let made = Made { count: 0, names: [], hexes: [] }
+    for i in 0..entries.len() {
+        replace_in_entry(mut entries[i], mut made, mut replacements)
+    }
+    replace_editor_colors(root, mut made, mut replacements)
+    Theme {
+        name: string_field(root, "name"),
+        dark: kind == "dark",
+        fg,
+        bg,
+        settings: entries,
+        replacements,
+    }
+}
+
+// The placeholders handed out so far for colors that are not `#` colors.
+priv struct Made { count: u64, names: Vec<str>, hexes: Vec<str> }
+
+priv fn placeholder(mut made: Made, replacements: Vec<Replacement>, value: str) -> str {
+    for i in 0..made.names.len() {
+        if made.names[i] == value {
+            return made.hexes[i].clone()
+        }
+    }
+    loop {
+        made.count += 1
+        let hex = "#${std.text.fmt_hex_u64(made.count, 8)}"
+        // Shiki looks up "##..." here, so this practically never matches.
+        let key = "#$hex"
+        if !has_replacement(replacements, key) {
+            made.names.push(value.clone())
+            made.hexes.push(hex.clone())
+            return hex
+        }
+    }
+}
+
+priv fn has_replacement(replacements: Vec<Replacement>, key: str) -> bool {
+    for r in replacements {
+        if r.from == key { return r.to.len() > 0 }
+    }
+    false
+}
+
+priv fn set_replacement(mut replacements: Vec<Replacement>, from: str, to: str) {
+    for r in mut replacements {
+        if r.from == from {
+            r.to = to.clone()
+            return
+        }
+    }
+    replacements.push(Replacement { from: from.clone(), to: to.clone() })
+}
+
+priv fn add_replacements(mut replacements: Vec<Replacement>, object: std.json.Value) {
+    match object {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if values.get(i).as_str() is .Some(to) {
+                    set_replacement(mut replacements, keys.get(i), to)
+                }
+            }
+        },
+        _ => {},
+    }
+}
+
+priv fn replaced(
+    color: Option<str>,
+    mut made: Made,
+    mut replacements: Vec<Replacement>,
+) -> Option<str> {
+    match color {
+        .Some(value) => {
+            if value == "" || value.starts_with("#") {
+                return .Some(value.clone())
+            }
+            let hex = placeholder(mut made, replacements, value)
+            set_replacement(mut replacements, hex, value)
+            .Some(hex)
+        },
+        .None => .None,
+    }
+}
+
+priv fn replace_in_entry(
+    mut entry: textmate.ThemeSetting,
+    mut made: Made,
+    mut replacements: Vec<Replacement>,
+) {
+    let fg = replaced(entry.foreground, mut made, mut replacements)
+    entry.foreground = fg
+    let bg = replaced(entry.background, mut made, mut replacements)
+    entry.background = bg
+}
+
+// The colors themselves are not kept, but their placeholders share the numbering and the map.
+priv fn replace_editor_colors(
+    root: std.json.Value,
+    mut made: Made,
+    mut replacements: Vec<Replacement>,
+) {
+    if root.get_view("colors") is .Some(colors) {
+        match colors {
+            .Object { keys, values } => {
+                for i in 0..keys.len() {
+                    let key = keys.get(i).clone()
+                    let known = key == "editor.foreground" || key == "editor.background"
+                        || key.starts_with("terminal.ansi")
+                    if known && values.get(i).as_str() is .Some(value) {
+                        if !value.starts_with("#") {
+                            let hex = placeholder(mut made, replacements, value)
+                            set_replacement(mut replacements, hex, value)
+                        }
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+// The string under `key`, or `""` when it is absent or not a string.
+priv fn string_field(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(found) {
+        if found.as_str() is .Some(s) { return s }
+    }
+    ""
+}
+
+priv fn editor_color(root: std.json.Value, key: str) -> str {
+    if root.get_view("colors") is .Some(colors) {
+        return string_field(colors, key)
+    }
+    ""
+}
+
+// `settings`, or `tokenColors` when there is no `settings`.
+priv fn settings_list(root: std.json.Value) -> view std.json.Value from { root } {
+    let key = "settings"
+    if !is_truthy(root, "settings") && is_truthy(root, "tokenColors") {
+        key = "tokenColors"
+    }
+    match root.get_view(key) {
+        .Some(list) => list,
+        .None => root,
+    }
+}
+
+priv fn is_truthy(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .Some(found) => match found {
+            .Null => false,
+            .Bool { value } => value,
+            .Str { value } => value.len() > 0,
+            _ => true,
+        },
+        .None => false,
+    }
+}
+
+// The first setting's colors, or `""`, for the entry at `index`.
+priv fn entry_at(list: std.json.Value, index: u64) -> (str, str) {
+    if list.at_view(index) is .Some(entry) {
+        if entry.get_view("settings") is .Some(s) {
+            return (string_field(s, "foreground"), string_field(s, "background"))
+        }
+    }
+    ("", "")
+}
+
+priv fn entry_count(list: std.json.Value) -> u64 {
+    if list.is_array() { list.len() } else { 0 }
+}
+
+// The first entry with neither a name nor a scope.
+priv fn global_setting(list: std.json.Value) -> Option<u64> {
+    for i in 0..entry_count(list) {
+        if list.at_view(i) is .Some(entry) {
+            if !is_truthy(entry, "name") && !is_truthy(entry, "scope") {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+priv fn starts_with_global_entry(list: std.json.Value) -> bool {
+    if entry_count(list) > 0 && list.at_view(0) is .Some(first) {
+        return is_truthy(first, "settings") && !is_truthy(first, "scope")
+    }
+    false
+}
+
+priv fn read_entries(mut entries: Vec<textmate.ThemeSetting>, list: std.json.Value) {
+    for i in 0..entry_count(list) {
+        if list.at_view(i) is .Some(entry) {
+            if entry.get_view("settings") is .Some(s) && is_truthy(entry, "settings") {
+                entries.push(textmate.ThemeSetting {
+                    scopes: scopes_of(entry),
+                    font_style: optional_string(s, "fontStyle"),
+                    foreground: optional_string(s, "foreground"),
+                    background: optional_string(s, "background"),
+                })
+            }
+        }
+    }
+}
+
+priv fn optional_string(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) {
+        .Some(found) => found.as_str(),
+        .None => .None,
+    }
+}
+
+priv fn scopes_of(entry: std.json.Value) -> Vec<str> {
+    let scopes: Vec<str> = []
+    if entry.get_view("scope") is .Some(scope) {
+        match scope {
+            .Str { value } => return split_scope(value),
+            .List { items } => {
+                for i in 0..items.len() {
+                    if items.get(i).as_str() is .Some(s) { scopes.push(s) }
+                }
+                return scopes
+            },
+            _ => {},
+        }
+    }
+    scopes.push("")
+    scopes
+}
+
+priv fn split_scope(scope: str) -> Vec<str> {
+    let bytes: [u8] = scope
+    let lo: u64 = 0
+    let hi = bytes.len()
+    while lo < hi && bytes[lo] == ',' { lo += 1 }
+    while hi > lo && bytes[hi - 1] == ',' { hi -= 1 }
+    let parts: Vec<str> = []
+    let start = lo
+    for i in lo..hi {
+        if bytes[i] == ',' {
+            let part: view str = scope[start..i]
+            parts.push(part.to_owned())
+            start = i + 1
+        }
+    }
+    let last: view str = scope[start..hi]
+    parts.push(last.to_owned())
+    parts
+}

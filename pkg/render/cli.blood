@@ -1,0 +1,203 @@
+namespace render
+
+/// What the Shiki CLI would do with its arguments.
+pub struct CliOptions {
+    theme: str
+    lang: Option<str>
+    html: bool
+    list_themes: bool
+    list_langs: bool
+    /// The original prints help and then carries on with the rest of the command.
+    help: bool
+    /// The original prints the version and then carries on, like `help`.
+    version: bool
+    files: Vec<str>
+    /// The option whose value would make the original fail when it renders: no value, or given twice.
+    bad_value: Option<str>
+}
+
+// One option's value as the `cac` parser holds it.
+priv struct Slot {
+    seen: bool = false
+    many: bool = false
+    flag: bool = false
+    // An empty value, which the parser turns into the number 0.
+    zero: bool = false
+    text: Option<str> = .None
+}
+
+// The parser's keys, spelled as typed, in the order they first appeared.
+priv struct Entry { key: str, slot: Slot }
+
+priv struct Parsed { entries: Vec<Entry>, files: Vec<str> }
+
+/// Parses the arguments after the program name the way the Shiki CLI does. Unknown options are
+/// ignored (but may take the next argument), and everything after `--` is dropped.
+pub fn parse_cli(args: [str]) -> CliOptions {
+    let parsed = Parsed { entries: [], files: [] }
+    let end: u64 = 0
+    while end < args.len() && args[end] != "--" { end += 1 }
+    let i: u64 = 0
+    while i < end {
+        read_argument(mut parsed, args[..end], mut i)
+    }
+    finish(parsed)
+}
+
+priv fn read_argument(mut parsed: Parsed, args: [str], mut i: u64) {
+    let arg = args[i].clone()
+    i += 1
+    let bytes: [u8] = arg
+    let dashes: u64 = 0
+    while dashes < bytes.len() && bytes[dashes] == '-' { dashes += 1 }
+    if dashes == 0 {
+        parsed.files.push(arg.clone())
+        return
+    }
+    let tail: view str = arg[dashes..]
+    if tail.starts_with("no-") {
+        let name = "${arg[dashes + 3..]}"
+        store(mut parsed, name, Slot { seen: true }, true)
+        return
+    }
+    let eq = std.num.min<u64>(dashes + 1, bytes.len())
+    while eq < bytes.len() && bytes[eq] != '=' { eq += 1 }
+    let value: Option<str> = .None
+    if eq + 1 < bytes.len() {
+        let rest: view str = arg[eq + 1..]
+        value = .Some(rest.to_owned())
+    } else if i < args.len() && !args[i].starts_with("-") {
+        value = .Some(args[i].clone())
+        i += 1
+    }
+    let name_end = std.num.min<u64>(eq, bytes.len())
+    if dashes == 2 {
+        let name = "${arg[dashes..name_end]}"
+        assign(mut parsed, name, value)
+        return
+    }
+    // `-abc` is `-a -b -c`, and only the last one takes the value.
+    let at = dashes
+    while at < name_end {
+        let next = arg.floor_char_boundary(at + 1)
+        while next <= at || !arg.is_char_boundary(next) { next += 1 }
+        let letter = "${arg[at..next]}"
+        assign(mut parsed, letter, if next < name_end { .None } else { value.clone() })
+        at = next
+    }
+}
+
+// `mri`'s `toVal`: a boolean option hands a value it doesn't understand back as a file.
+priv fn assign(mut parsed: Parsed, name: str, value: Option<str>) {
+    let slot = Slot { seen: true, flag: true }
+    match value {
+        .Some(text) => {
+            if is_boolean(name) {
+                if text == "false" {
+                    slot.flag = false
+                } else if text != "true" {
+                    parsed.files.push(if text == "" { "0" } else { text.clone() })
+                    slot.flag = text.len() > 0
+                }
+            } else if text == "" {
+                slot.flag = false
+                slot.zero = true
+            } else {
+                slot.text = .Some(text.clone())
+            }
+        },
+        .None => {},
+    }
+    store(mut parsed, name, slot, false)
+}
+
+// The dashed spellings `list-themes` and `list-langs` are not known to be boolean.
+priv fn is_boolean(name: str) -> bool {
+    match name {
+        "listThemes" | "listLangs" | "h" | "help" | "v" | "version" => true,
+        _ => false,
+    }
+}
+
+// A repeated key becomes an array; `--no-x` replaces whatever was there.
+priv fn store(mut parsed: Parsed, key: str, move slot: Slot, overwrite: bool) {
+    for entry in mut parsed.entries {
+        if entry.key == key {
+            if overwrite {
+                entry.slot = slot
+            } else {
+                entry.slot.many = true
+            }
+            return
+        }
+    }
+    parsed.entries.push(Entry { key: key.clone(), slot })
+}
+
+// The entry for either spelling. An alias (`h`, `help`) takes the value of whichever appeared
+// first; a dashed and a camel-case spelling leave the one that appeared last.
+priv fn lookup(parsed: Parsed, key: str, other: str, first: bool) -> Slot {
+    let found = Slot {}
+    for entry in parsed.entries {
+        if entry.key == key || entry.key == other {
+            found = Slot {
+                seen: true,
+                many: entry.slot.many,
+                flag: entry.slot.flag,
+                zero: entry.slot.zero,
+                text: entry.slot.text.clone(),
+            }
+            if first { break }
+        }
+    }
+    found
+}
+
+priv fn truthy(slot: Slot) -> bool {
+    if slot.many { return true }
+    match slot.text {
+        .Some(text) => text.len() > 0,
+        .None => slot.flag,
+    }
+}
+
+priv fn finish(move parsed: Parsed) -> CliOptions {
+    let theme_slot = lookup(parsed, "theme", "theme", true)
+    let lang_slot = lookup(parsed, "lang", "lang", true)
+    let format = lookup(parsed, "format", "format", true)
+    let theme = "vitesse-dark"
+    let lang: Option<str> = .None
+    let bad: Option<str> = .None
+    if theme_slot.seen {
+        match theme_slot.text {
+            .Some(text) => theme = text.clone(),
+            .None => {
+                theme = if theme_slot.zero { "0" } else if theme_slot.flag { "true" } else { "false" }
+            },
+        }
+        if theme_slot.many || theme_slot.text.is_none() { bad = .Some("theme") }
+    }
+    if lang_slot.many {
+        bad = .Some("lang")
+    } else if truthy(lang_slot) {
+        match lang_slot.text {
+            .Some(text) => lang = .Some(text.clone()),
+            .None => bad = .Some("lang"),
+        }
+    }
+    let html = false
+    if !format.many && format.text is .Some(text) {
+        html = text == "html"
+    }
+    CliOptions {
+        theme,
+        lang,
+        html,
+        list_themes: truthy(lookup(parsed, "list-themes", "listThemes", false)),
+        list_langs: truthy(lookup(parsed, "list-langs", "listLangs", false)),
+        help: truthy(lookup(parsed, "h", "help", true)),
+        version: truthy(lookup(parsed, "v", "version", true)),
+        files: parsed.files.clone(),
+        bad_value: bad,
+    }
+}

@@ -1,0 +1,56 @@
+/// Scope selectors checked against vscode-textmate 10.1.0.
+namespace textmate
+
+/// Priority and one 0 or 1 per scope list, for every alternative of `selector`.
+priv fn sample_selector(selector: str, names: Vec<str>, paths: Vec<str>) -> str {
+    let s: Selectors = Selectors {}
+    let matchers: Vec<SelectorMatcher> = []
+    selectors_compile(mut s, selector, mut matchers)
+    let out = ""
+    for m in matchers {
+        out.push("${m.priority}:")
+        for path in paths {
+            let ids: Vec<u32> = []
+            for part in path.split(" ") {
+                for i in 0..names.len() {
+                    if names[i] == part { ids.push(i.to_u32()) }
+                }
+            }
+            out.push(if selectors_matches(s, m.root, ids, names) { "1" } else { "0" })
+        }
+        out.push(";")
+    }
+    out
+}
+
+test "selectors match the original" {
+    let names: Vec<str> = []
+    names.push("a")
+    names.push("b")
+    names.push("a.b")
+    names.push("c")
+    names.push("c.x")
+    names.push("text.html.basic")
+    names.push("comment.block.html")
+    names.push("meta.embedded.x")
+    names.push("string.x")
+    let paths: Vec<str> = []
+    paths.push("a")
+    paths.push("a b")
+    paths.push("b a")
+    paths.push("a.b c")
+    paths.push("a c.x")
+    paths.push("text.html.basic")
+    paths.push("text.html.basic comment.block.html")
+    paths.push("text.html.basic meta.embedded.x")
+    paths.push("a string.x")
+    assert sample_selector(r##"a b"##, names, paths) == "0:010000000;"
+    assert sample_selector(r##"L:a - b"##, names, paths) == "-1:100110001;"
+    assert sample_selector(r##"R:a.b, c"##, names, paths) == "1:000100000;0:000110000;"
+    assert sample_selector(r##"a - (b | c.x)"##, names, paths) == "0:100100001;"
+    assert sample_selector(r##"- a"##, names, paths) == "0:000001110;"
+    assert sample_selector(r##"a (b, c) - string"##, names, paths) == "0:011110000;"
+    assert sample_selector(r##"L:text.html - (comment.block, text.html meta.embedded, meta.tag.*.*.html)"##, names, paths) == "-1:000001000;"
+    assert sample_selector(r##"a | b"##, names, paths) == "0:111110001;"
+    assert sample_selector(r##"(a"##, names, paths) == "0:111110001;"
+}

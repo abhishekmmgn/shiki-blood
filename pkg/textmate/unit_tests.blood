@@ -1,0 +1,69 @@
+/// Source rewriting, JSON loading and registry behavior. String values come from vscode-textmate 10.1.0.
+namespace textmate
+
+test "\\z is rewritten and an escaped backslash is left alone" {
+    assert rewrite_z(r"a\z|\\z") == r"a$(?!\n)(?<!\n)|\\z"
+}
+
+test "back references take escaped captured text" {
+    let line: str = "-a b.(c)#é"
+    let caps: Vec<onig.Span> = []
+    caps.push(onig.Span { lo: 0u32, hi: 9u32 })
+    caps.push(onig.Span { lo: 0u32, hi: 9u32 })
+    assert has_back_references(r"\1")
+    assert !has_back_references(r"\w$")
+    assert resolve_back_references(r"\1|\2|x\10", line, caps) == r"\-a\ b\.\(c\)\#||x"
+}
+
+test "scope names take captured text" {
+    let line: str = "..AbÉ"
+    let caps: Vec<onig.Span> = []
+    caps.push(onig.Span { lo: 0u32, hi: 6u32 })
+    caps.push(onig.Span { lo: 0u32, hi: 6u32 })
+    assert replace_name_refs(r"k.$1.${1:/downcase}.${1:/upcase}.$7.${1:/other}", line, caps) == r"k.AbÉ.abé.ABÉ.$7.${1:/other}"
+}
+
+test "grammar JSON escapes, arrays and errors" {
+    let raw: RawStore = RawStore {}
+    raw_load(mut raw, r##"[{"scopeName":"s.a","name":"a\u00e9\ud83d\ude00","aliases":["x\ty"],"extra":{"a":[1,"}"]},"patterns":[]}]"##)?
+    assert raw.grammars[0u64].name == "aé😀"
+    assert raw.grammars[0u64].aliases[0u64] == "x\ty"
+    let refused = try raw_load(mut raw, r##"{"name":"no scope"}"##)
+    assert refused is .Err(_)
+}
+
+test "a state resumes, repeats and survives a new line" {
+    let r = toy_registry()?
+    let grammar = r.grammar("toy") ?? 99u64
+    let tokens: Vec<LineToken> = []
+    let open = r.tokenize_line(grammar, "\"open", State.initial(), mut tokens)?
+    assert !open.is_initial()
+    let inside = r.tokenize_line(grammar, "if", open, mut tokens)?
+    assert inside == open
+    let first = tokens.clone()
+    let _ = r.tokenize_line(grammar, "\" done", open, mut tokens)?
+    let _ = r.tokenize_line(grammar, "if", open, mut tokens)?
+    assert tokens.len() == first.len()
+    assert tokens[0u64] == first[0u64]
+}
+
+test "names, aliases and unknown grammars" {
+    let r = toy_registry()?
+    assert r.grammar("source.toy") == r.grammar("toy")
+    assert r.grammar("nothing").is_none()
+}
+
+test "a refused pattern is an error carrying its text" {
+    let r = Registry.with_matcher(FakeMatcher {}, "#000000", "#ffffff", [])
+    r.add_grammar(r##"{"scopeName":"s.bad","patterns":[{"match":"!bad"}]}"##)?
+    let grammar = r.grammar("s.bad") ?? 99u64
+    let tokens: Vec<LineToken> = []
+    let seen = ""
+    let _ = r.tokenize_line(grammar, "x", State.initial(), mut tokens) catch {
+        PatternError { pattern, why, .. } => {
+            seen.push("$pattern: $why")
+            State.initial()
+        }
+    }
+    assert seen == "!bad: refused"
+}

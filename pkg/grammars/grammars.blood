@@ -1,0 +1,58 @@
+/// The languages and themes built into the program.
+namespace grammars
+
+/// Canonical name of a language or one of its aliases, or `.None` when it is not built in.
+pub fn resolve(name: str) -> Option<str> {
+    match name {
+        "typescript" | "ts" | "cts" | "mts" => .Some("typescript"),
+        "tsx" => .Some("tsx"),
+        "javascript" | "js" | "cjs" | "mjs" => .Some("javascript"),
+        "json" => .Some("json"),
+        "html" => .Some("html"),
+        "css" => .Some("css"),
+        "python" | "py" => .Some("python"),
+        "rust" | "rs" => .Some("rust"),
+        "go" => .Some("go"),
+        "shellscript" | "bash" | "sh" | "shell" | "zsh" => .Some("shellscript"),
+        _ => .None,
+    }
+}
+
+/// Names of the built-in languages, without aliases.
+pub fn langs() -> Vec<str> { ["css", "go", "html", "javascript", "json", "python", "rust", "shellscript", "tsx", "typescript"] }
+
+/// Names of the built-in themes.
+pub fn themes() -> Vec<str> { ["github-light", "vitesse-dark"] }
+
+/// Grammars to load for a canonical language name, embedded languages first, in Shiki's order.
+pub fn sources(lang: str) -> Vec<str> {
+    match lang {
+        "typescript" => [TYPESCRIPT],
+        "tsx" => [TSX],
+        "javascript" => [JAVASCRIPT],
+        "json" => [JSON],
+        "html" => [JAVASCRIPT, CSS, HTML],
+        "css" => [CSS],
+        "python" => [PYTHON],
+        "rust" => [RUST],
+        "go" => [GO],
+        "shellscript" => [SHELLSCRIPT],
+        _ => [],
+    }
+}
+
+/// JSON of a built-in theme.
+pub fn theme(name: str) -> Option<str> {
+    match name {
+        "vitesse-dark" => .Some(VITESSE_DARK),
+        "github-light" => .Some(GITHUB_LIGHT),
+        _ => .None,
+    }
+}
+
+test "every listed language has grammars and every theme has data" {
+    for l in langs() { assert sources(l).len() > 0 }
+    for t in themes() { assert theme(t).is_some() }
+    assert resolve("zsh") == .Some("shellscript")
+    assert resolve("cobol").is_none()
+}
