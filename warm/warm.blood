@@ -1,0 +1,52 @@
+/// Warm throughput: everything loaded, files highlighted over and over on one thread, as tools/bench.mjs does for Shiki.
+namespace shiki_blood.warm
+
+priv fn pass(mut h: shiki_blood.Highlighter, sources: Vec<str>, mut out: std.bytes.Bytes) -> u64 fails { textmate.PatternError } {
+    let total: u64 = 0
+    for src in sources {
+        out.clear()
+        h.write(src, true, mut out)?
+        total += out.len()
+    }
+    total
+}
+
+/// Usage: warm LANG FILE... Prints `input_bytes html_bytes ns_per_pass...`, one time per sample.
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, shiki_blood.SetupError, textmate.PatternError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("usage: warm LANG FILE...")
+            return 2u8
+        }
+        let sources: Vec<str> = []
+        let input: u64 = 0
+        for i in 1..args.len() {
+            let text = std.sys.Fs.read_text(args[i])?
+            input += text.len()
+            sources.push(move text)
+        }
+        let h = shiki_blood.Highlighter.new(args[0], "vitesse-dark")?
+        let out = std.bytes.Bytes.new()
+        let html = pass(mut h, sources, mut out)?
+        let began = std.perf.now_ns()
+        while std.perf.now_ns() - began < 1_000_000_000 { html = pass(mut h, sources, mut out)?.black_box() }
+        let report = std.bytes.Bytes.new()
+        report.push_u64(input)
+        report.push_byte(' ')
+        report.push_u64(html)
+        for _sample in 0..9 {
+            let start = std.perf.now_ns()
+            let passes: u64 = 0
+            while std.perf.now_ns() - start < 250_000_000 {
+                html = pass(mut h, sources, mut out)?.black_box()
+                passes += 1
+            }
+            report.push_byte(' ')
+            report.push_u64((std.perf.now_ns() - start) / passes)
+        }
+        report.push_byte('\n')
+        std.sys.Stdio.write_out(report)?
+        0u8
+    }
+}
