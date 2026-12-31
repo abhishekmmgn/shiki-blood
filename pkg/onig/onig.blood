@@ -104,6 +104,7 @@ pub fn Pool.intern(mut p: Pool, source: str) -> u32 fails { BadPattern } {
 
 priv fn pool_add(mut p: Pool, source: str) -> u32 fails { BadPattern } {
     let parsed = parse(source, mut p.sets)?
+    share_beginnings(mut parsed.0, p.sets, parsed.1)
     let groups = parsed.0.groups
     let text_base = p.code.text.len().to_u32()
     p.code.text.append_copy(parsed.0.text)

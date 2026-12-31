@@ -171,3 +171,24 @@ test "blanks before a match do not hide it" {
     assert one(" *é", "a  é") == "0: 1-5"
     assert one("\\s*(?=\\s)b?", "a  c") == "0: 1-2"
 }
+
+test "sharing the beginnings of alternatives keeps their order" {
+    assert one("(?:for|foreach|function)", "foreach") == "0: 0-3"
+    assert one("(?:for|foreach|function)$", "foreach") == "0: 0-7"
+    assert one("(?:ab|\\w|ac)d?", "acd") == "0: 0-1"
+    assert one("(?:ab|\\w|ac)d", "acd") == "0: 0-3"
+    assert one("(?:a(b)|a(c)|ab(d))$", "abd") == "0: 0-3 x x 2-3"
+}
+
+test "words in any case" {
+    assert one("(?i)(?:break|book)s", "BOOKS") == "0: 0-5"
+    assert one("(?i)task-1", "TaſK-1") == "0: 0-7"
+    assert one("(?i)task", "tas") == "none"
+}
+
+test "a captured loop keeps its last round" {
+    assert one("([^{}]|\\{[^}]*})*}", "ab{c}de}") == "0: 0-8 6-7"
+    assert one("([^{}]|\\{[^}]*})*}", "ab{c}}") == "0: 0-6 2-5"
+    assert one("(?:([^{}]|\\{([^}])*})*)e", "ab{cd}xe") == "0: 0-8 6-7 4-5"
+    assert one("(a|bc)*$", "") == "0: 0-0 x"
+}
