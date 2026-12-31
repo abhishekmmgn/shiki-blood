@@ -1,0 +1,14 @@
+/// Shiki's HTML and ANSI output, and theme normalisation.
+namespace render
+
+/// A theme after `normalizeTheme`. `settings` feeds the tokenizer, the rest feeds the output.
+pub struct Theme {
+    name: str
+    dark: bool
+    fg: str
+    bg: str
+    settings: Vec<textmate.ThemeSetting>
+}
+
+/// Tokens of one source line: `lo..hi` is the line's byte range in the source, without its line ending.
+pub struct Line { lo: u32, hi: u32, tokens: Vec<textmate.LineToken> }
