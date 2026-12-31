@@ -1,34 +1,49 @@
 # shiki-blood
 
-An unofficial rewrite of [Shiki](https://github.com/shikijs/shiki) in [Blood](https://blood-lang.org). Not affiliated with the Shiki project.
+[Shiki](https://github.com/shikijs/shiki)'s syntax highlighting, rewritten in [Blood](https://blood-lang.org) to see how
+much faster it could get. This is an unofficial experiment, not affiliated with the Shiki project.
 
-It is an experiment to see how fast code highlighting can get.
-The output is byte for byte that of Shiki 4.8.3 with its Oniguruma engine, for 10 languages (typescript, tsx, javascript,
-json, html, css, python, rust, go, shellscript) and 2 themes (vitesse-dark, github-light).
+The output is identical to Shiki 4.8.3 on every file tested, at about 8 times the speed.
 
-    blood build shiki_blood.main -o shiki_blood
-    ./shiki_blood file.ts --theme github-light --format html
+| Apple M4, one thread | Shiki | shiki-blood |
+|---|---|---|
+| Speed, average over 10 languages | 1x | 8.3x (7.6x without PGO) |
+| One file from the command line | 91-437 ms | 2.4-17 ms |
+| Peak memory while highlighting | 306-384 MB | 6-12 MB |
 
-`tools/pgo.sh OUTDIR` makes the fastest build. Checks: `blood test`, `tools/parity.mjs BIN`, `tools/parity-wild.mjs BIN`.
-Speed: `tools/bench.mjs` (Shiki), `tools/bench-blood.mjs` and `tools/bench-cli.py`. These need a built copy of
-Shiki 4.8.3 with test files, not included here, in `reference` or where `SHIKI_REF` points.
+Speed is compared with Shiki's JavaScript engine, the faster of its two. Output is compared with its default engine, Oniguruma.
 
-## Results (Apple M4, one thread, 31 December 2026)
+## Usage
 
-| | Shiki, JavaScript engine (its faster one) | Blood | Blood, `tools/pgo.sh` |
-|---|---|---|---|
-| Speed, average ratio over the 10 languages | 1x | 7.6x | 8.3x |
-| Peak memory | 306-384 MB | 6-12 MB | 6-12 MB |
+Needs Blood 0.0.28.
 
-## Known gaps
+```sh
+blood build shiki_blood.main -o shiki_blood
+./shiki_blood file.ts                                      # colors in the terminal
+./shiki_blood file.ts --theme github-light --format html
+```
 
-Not ported: other languages and themes, transformers, dual themes, and the integrations. The regex engine does not support
-self-referring groups and differs in a few rare cases: `(?i)` back references to non-ASCII text, some variable-length
-lookbehinds, some groups that match nothing inside counted repeats, `(?m).*` in alternatives of which only some begin with a
-condition, `ß` = `ss`, and lines that contain U+FFFF.
-None of the 10 languages reaches these.
+`tools/pgo.sh OUTDIR` makes the faster, profile-guided build. It needs the reference files described below.
+
+Languages: TypeScript, TSX, JavaScript, JSON, HTML, CSS, Python, Rust, Go, shell.
+Themes: `vitesse-dark`, `github-light`.
+
+## Limits
+
+- No other languages or themes, and no transformers, dual themes or plugins.
+- The regex engine is written for these grammars. It has no recursive groups, and a few rare cases differ from Oniguruma:
+  case-insensitive back references to non-ASCII text, some variable-length lookbehinds, some empty groups in counted
+  repeats, some `(?m).*` alternatives, `ß` matching `ss`, and lines that contain U+FFFF.
+
+## Development
+
+```sh
+blood check && blood test && blood lint
+```
+
+The scripts in `tools` compare output and speed with the original. They need a built copy of Shiki 4.8.3 and sample files,
+which are not included, in `reference` or wherever `SHIKI_REF` points.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). [NOTICE](NOTICE) lists the authors and licenses of Shiki, vscode-textmate and the built-in
-grammars and themes.
+[MIT](LICENSE). [NOTICE](NOTICE) credits Shiki, vscode-textmate and the authors of the grammars and themes.
