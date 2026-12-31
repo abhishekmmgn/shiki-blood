@@ -78,9 +78,9 @@ priv fn hex_digit(value: u64) -> u8 {
     if value < 10 { '0' + value.to_u8() } else { 'a' + (value - 10).to_u8() }
 }
 
-/// `x.toString(16)` for NaN or a number of magnitude below `2^53`, after V8's
-/// `DoubleToRadixCString`.
-pub fn js_to_hex(x: f64) -> str {
+// `x.toString(16)` after V8's `DoubleToRadixCString`, for what `hex_apply_alpha` can produce: NaN
+// or a magnitude below 2^53.
+priv fn js_to_hex(x: f64) -> str {
     if x != x { return "NaN" }
     if x < 0.0 { return "-${positive_to_hex(-x)}" }
     positive_to_hex(x)

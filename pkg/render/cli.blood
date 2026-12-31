@@ -2,6 +2,8 @@ namespace render
 
 /// What the Shiki CLI would do with its arguments.
 pub struct CliOptions {
+    /// A theme name, or `""` for `fallback_theme()`: the parser turned the value into something
+    /// other than a string (`--no-theme`, `--theme` alone, a number, a repeated option).
     theme: str
     lang: Option<str>
     html: bool
@@ -12,7 +14,8 @@ pub struct CliOptions {
     /// The original prints the version and then carries on, like `help`.
     version: bool
     files: Vec<str>
-    /// The option whose value would make the original fail when it renders: no value, or given twice.
+    /// The option whose value would make the original fail when it renders: a `lang` that is not
+    /// one string, or a boolean option given a number, which the parser turns into a file.
     bad_value: Option<str>
 }
 
@@ -20,16 +23,16 @@ pub struct CliOptions {
 priv struct Slot {
     seen: bool = false
     many: bool = false
+    // The truth of a value that is not a string: a boolean, or a number.
     flag: bool = false
-    // An empty value, which the parser turns into the number 0.
-    zero: bool = false
     text: Option<str> = .None
 }
 
 // The parser's keys, spelled as typed, in the order they first appeared.
 priv struct Entry { key: str, slot: Slot }
 
-priv struct Parsed { entries: Vec<Entry>, files: Vec<str> }
+// `numbered` is the first boolean option that pushed a number as a file.
+priv struct Parsed { entries: Vec<Entry>, files: Vec<str>, numbered: Option<str> = .None }
 
 /// Parses the arguments after the program name the way the Shiki CLI does. Unknown options are
 /// ignored (but may take the next argument), and everything after `--` is dropped.
@@ -87,28 +90,87 @@ priv fn read_argument(mut parsed: Parsed, args: [str], mut i: u64) {
     }
 }
 
-// `mri`'s `toVal`: a boolean option hands a value it doesn't understand back as a file.
+// `mri`'s `toVal`. A value that reads as a number becomes one, and a boolean option hands a value
+// it doesn't understand back as a file.
 priv fn assign(mut parsed: Parsed, name: str, value: Option<str>) {
     let slot = Slot { seen: true, flag: true }
     match value {
         .Some(text) => {
+            let number = js_number(text)
             if is_boolean(name) {
                 if text == "false" {
                     slot.flag = false
                 } else if text != "true" {
-                    parsed.files.push(if text == "" { "0" } else { text.clone() })
+                    parsed.files.push(text.clone())
                     slot.flag = text.len() > 0
+                    // The original crashes reading a file whose name is a number.
+                    if number.is_some() && parsed.numbered.is_none() { parsed.numbered = .Some(name.clone()) }
                 }
-            } else if text == "" {
-                slot.flag = false
-                slot.zero = true
             } else {
-                slot.text = .Some(text.clone())
+                match number {
+                    .Some(zero) => slot.flag = !zero,
+                    .None => slot.text = .Some(text.clone()),
+                }
             }
         },
         .None => {},
     }
     store(mut parsed, name, slot, false)
+}
+
+// Whether JavaScript's `Number(text)` is finite, which is when the parser uses it, and if so
+// whether it is zero. Blank text is zero.
+priv fn js_number(text: str) -> Option<bool> {
+    let bytes: [u8] = text
+    let lo = bytes.len()
+    let hi: u64 = 0
+    let at: u64 = 0
+    while at < bytes.len() {
+        let b = bytes[at]
+        let size = if b == ' ' || (b >= 9 && b <= 13) { 1 } else { wide_space_len(bytes[at..]) }
+        if size > 0 {
+            at += size
+            continue
+        }
+        if at < lo { lo = at }
+        at += 1
+        hi = at
+    }
+    if lo >= hi { return .Some(true) }
+    let number = bytes[lo..hi]
+    if number.len() > 2 && number[0] == '0' {
+        let radix: u8 = match number[1] | 32 {
+            'x' => 16,
+            'o' => 8,
+            'b' => 2,
+            _ => 0,
+        }
+        if radix > 0 { return radix_number(number[2..], radix) }
+    }
+    let first: u64 = if number[0] == '+' || number[0] == '-' { 1 } else { 0 }
+    if first >= number.len() || !(number[first] == '.' || (number[first] >= '0' && number[first] <= '9')) {
+        return .None
+    }
+    let trimmed: view str = text[lo..hi]
+    let value = std.num.parse_f64(trimmed) catch { std.Malformed { .. } => return .None }
+    // Infinity minus itself is NaN.
+    if value - value != 0.0 { .None } else { .Some(value == 0.0) }
+}
+
+priv fn radix_number(digits: [u8], radix: u8) -> Option<bool> {
+    let zero = true
+    for b in digits {
+        let value: u8 = if b >= '0' && b <= '9' {
+            b - '0'
+        } else if (b | 32) >= 'a' && (b | 32) <= 'f' {
+            (b | 32) - 'a' + 10
+        } else {
+            return .None
+        }
+        if value >= radix { return .None }
+        if value != 0 { zero = false }
+    }
+    .Some(zero)
 }
 
 // The dashed spellings `list-themes` and `list-langs` are not known to be boolean.
@@ -144,7 +206,6 @@ priv fn lookup(parsed: Parsed, key: str, other: str, first: bool) -> Slot {
                 seen: true,
                 many: entry.slot.many,
                 flag: entry.slot.flag,
-                zero: entry.slot.zero,
                 text: entry.slot.text.clone(),
             }
             if first { break }
@@ -169,13 +230,8 @@ priv fn finish(move parsed: Parsed) -> CliOptions {
     let lang: Option<str> = .None
     let bad: Option<str> = .None
     if theme_slot.seen {
-        match theme_slot.text {
-            .Some(text) => theme = text.clone(),
-            .None => {
-                theme = if theme_slot.zero { "0" } else if theme_slot.flag { "true" } else { "false" }
-            },
-        }
-        if theme_slot.many || theme_slot.text.is_none() { bad = .Some("theme") }
+        theme = ""
+        if !theme_slot.many && theme_slot.text is .Some(text) { theme = text.clone() }
     }
     if lang_slot.many {
         bad = .Some("lang")
@@ -185,6 +241,7 @@ priv fn finish(move parsed: Parsed) -> CliOptions {
             .None => bad = .Some("lang"),
         }
     }
+    if bad.is_none() && parsed.numbered is .Some(name) { bad = .Some(name.clone()) }
     let html = false
     if !format.many && format.text is .Some(text) {
         html = text == "html"

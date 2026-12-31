@@ -19,6 +19,25 @@ pub struct Replacement { from: str, to: str }
 @derive(Copy)
 pub struct Line { lo: u32, hi: u32, first: u32 = 0u32, last: u32 = 0u32 }
 
+/// The theme Shiki renders with when the theme it is given is not a string: `normalizeTheme` of
+/// an empty object. The CLI does this for `CliOptions.theme == ""`. The language is still
+/// tokenized, so every token gets this theme's foreground.
+pub fn fallback_theme() -> Theme {
+    Theme {
+        name: "",
+        dark: true,
+        fg: "#bbbbbb",
+        bg: "#1e1e1e",
+        settings: [textmate.ThemeSetting {
+            scopes: [""],
+            font_style: .None,
+            foreground: .Some("#bbbbbb"),
+            background: .Some("#1e1e1e"),
+        }],
+        replacements: [],
+    }
+}
+
 /// Shiki's `applyColorReplacements`: looks the lowercased color up, and keeps it if there is no entry.
 pub fn Theme.replace_color(t: Theme, color: str) -> str {
     if t.replacements.len() > 0 && color.len() > 0 {
