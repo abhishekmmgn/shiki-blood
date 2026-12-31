@@ -30,14 +30,14 @@ pub fn HtmlStyles.new(theme: Theme, colors: [str]) -> HtmlStyles {
 }
 
 /// Appends `codeToHtml`'s output for tokenized lines.
-pub fn write_html(mut out: std.bytes.Bytes, src: [u8], lines: [Line], styles: HtmlStyles) {
+pub fn write_html(mut out: std.bytes.Bytes, src: [u8], lines: [Line], tokens: [textmate.LineToken], styles: HtmlStyles) {
     out.push_bytes(styles.head.view_of())
     // The next byte of the source that needs escaping, so clean text is copied without a scan.
     let special = std.bytes.find_byte2(src, 0, src.len(), '&', '<')
     for i in 0..lines.len() {
         if i > 0 { out.push_byte('\n') }
         out.push_str("<span class=\"line\">")
-        write_line(mut out, src, lines[i], styles, mut special)
+        write_line(mut out, src, lines[i], tokens[lines[i].first.to_u64()..lines[i].last.to_u64()], styles, mut special)
         out.push_str("</span>")
     }
     out.push_str("</code></pre>")
@@ -63,18 +63,19 @@ priv fn write_line(
     mut out: std.bytes.Bytes,
     src: [u8],
     line: Line,
+    tokens: [textmate.LineToken],
     styles: HtmlStyles,
     mut special: u64,
 ) {
     let start = line.lo.to_u64()
     let length = line.hi.to_u64() - start
-    let count = line.tokens.len()
+    let count = tokens.len()
     let last = count
-    while last > 0 && line.tokens[last - 1].hi <= line.tokens[last - 1].lo { last -= 1 }
+    while last > 0 && tokens[last - 1].hi <= tokens[last - 1].lo { last -= 1 }
     let carrying = false
     let carry: u64 = 0
     for i in 0..last {
-        let token = line.tokens[i]
+        let token = tokens[i]
         if token.hi <= token.lo { continue }
         let lo = start + std.num.min<u64>(token.lo.to_u64(), length)
         let hi = start + std.num.min<u64>(token.hi.to_u64(), length)

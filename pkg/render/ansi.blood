@@ -31,13 +31,13 @@ pub fn AnsiStyles.new(theme: Theme, colors: [str]) -> AnsiStyles {
 }
 
 /// Appends `tokensToANSI`'s output for tokenized lines: every line ends with `\n`.
-pub fn write_ansi(mut out: std.bytes.Bytes, src: [u8], lines: [Line], styles: AnsiStyles) {
+pub fn write_ansi(mut out: std.bytes.Bytes, src: [u8], lines: [Line], tokens: [textmate.LineToken], styles: AnsiStyles) {
     // The next escape byte in the source, which `ansis` would rewrite.
     let escape = std.bytes.find_byte(src, 0, src.len(), 27)
     for line in lines {
         let start = line.lo.to_u64()
         let length = line.hi.to_u64() - start
-        for token in line.tokens {
+        for token in tokens[line.first.to_u64()..line.last.to_u64()] {
             if token.hi <= token.lo { continue }
             let lo = start + std.num.min<u64>(token.lo.to_u64(), length)
             let hi = start + std.num.min<u64>(token.hi.to_u64(), length)

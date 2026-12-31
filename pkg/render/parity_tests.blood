@@ -39,20 +39,22 @@ priv fn case_theme(data: std.json.Value, name: str) -> Theme fails { std.json.Ba
     theme_from_json(json)?
 }
 
-priv fn case_lines(src: str, tokens: std.json.Value, plain: bool) -> Vec<Line> {
+priv fn case_lines(src: str, tokens: std.json.Value, plain: bool, mut out: Vec<textmate.LineToken>) -> Vec<Line> {
     let lines = split_lines(src)
     if plain { return lines }
     assert lines.len() == tokens.len()
     for i in 0..lines.len() {
         let row = item(tokens, i)
+        lines[i].first = out.len().to_u32()
         for k in 0..row.len() {
             let t = item(row, k)
-            lines[i].tokens.push(textmate.LineToken {
+            out.push(textmate.LineToken {
                 lo: number(item(t, 0)).to_u32(),
                 hi: number(item(t, 1)).to_u32(),
                 meta: number(item(t, 2)).to_u32(),
             })
         }
+        lines[i].last = out.len().to_u32()
     }
     lines
 }
@@ -75,7 +77,8 @@ test "HTML and ANSI match the reference" {
             let code = text(member(c, "code"))
             let plain = boolean(member(c, "plain"))
             let colors = string_list(member(c, "colors"))
-            let lines = case_lines(code, member(c, "lines"), plain)
+            let tokens: Vec<textmate.LineToken> = []
+            let lines = case_lines(code, member(c, "lines"), plain, mut tokens)
             let html = std.bytes.Bytes.new()
             let ansi = std.bytes.Bytes.new()
             let html_styles = HtmlStyles.new(theme, colors)
@@ -84,8 +87,8 @@ test "HTML and ANSI match the reference" {
                 write_plain_html(mut html, code, lines, html_styles)
                 write_plain_ansi(mut ansi, code, lines, ansi_styles)
             } else {
-                write_html(mut html, code, lines, html_styles)
-                write_ansi(mut ansi, code, lines, ansi_styles)
+                write_html(mut html, code, lines, tokens, html_styles)
+                write_ansi(mut ansi, code, lines, tokens, ansi_styles)
             }
             if (html.to_str() ?? "") != text(member(c, "html")) { wrong.push("html: ${text(member(c, "name"))}") }
             if (ansi.to_str() ?? "") != text(member(c, "ansi")) { wrong.push("ansi: ${text(member(c, "name"))}") }

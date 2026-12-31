@@ -11,6 +11,9 @@ pub struct Highlighter {
     priv grammar: Option<u64>
     priv html: render.HtmlStyles
     priv ansi: render.AnsiStyles
+    // Kept from file to file so that warm runs allocate nothing here.
+    priv lines: Vec<render.Line>
+    priv tokens: Vec<textmate.LineToken>
 }
 
 /// Load `lang` (a name, an alias, or anything else for plain text) and a built-in theme.
@@ -27,23 +30,26 @@ pub fn Highlighter.new(lang: str, theme_name: str) -> Highlighter fails { SetupE
     }
     let html = render.HtmlStyles.new(theme, registry.colors().view_of())
     let ansi = render.AnsiStyles.new(theme, registry.colors().view_of())
-    Highlighter { registry: move registry, grammar, html: move html, ansi: move ansi }
+    Highlighter { registry: move registry, grammar, html: move html, ansi: move ansi, lines: [], tokens: [] }
 }
 
 /// Append the highlighted form of `src`, which must be valid UTF-8.
 pub fn Highlighter.write(mut h: Highlighter, src: [u8], as_html: bool, mut out: std.bytes.Bytes) fails { textmate.PatternError } {
-    let lines: Vec<render.Line> = render.split_lines(src)
+    render.split_lines_into(src, mut h.lines)
     let .Some(grammar) = h.grammar else {
-        if as_html { render.write_plain_html(mut out, src, lines, h.html) } else { render.write_plain_ansi(mut out, src, lines, h.ansi) }
+        if as_html { render.write_plain_html(mut out, src, h.lines, h.html) } else { render.write_plain_ansi(mut out, src, h.lines, h.ansi) }
         return
     }
     let state = textmate.State.initial()
-    for i in 0..lines.len() {
-        let lo = lines[i].lo.to_u64()
-        let hi = lines[i].hi.to_u64()
-        if hi > lo { state = h.registry.tokenize_line(grammar, src[lo..hi], state, mut lines[i].tokens)? }
+    h.tokens.clear()
+    for i in 0..h.lines.len() {
+        let lo = h.lines[i].lo.to_u64()
+        let hi = h.lines[i].hi.to_u64()
+        h.lines[i].first = h.tokens.len().to_u32()
+        if hi > lo { state = h.registry.append_line(grammar, src[lo..hi], state, mut h.tokens)? }
+        h.lines[i].last = h.tokens.len().to_u32()
     }
-    if as_html { render.write_html(mut out, src, lines, h.html) } else { render.write_ansi(mut out, src, lines, h.ansi) }
+    if as_html { render.write_html(mut out, src, h.lines, h.tokens, h.html) } else { render.write_ansi(mut out, src, h.lines, h.tokens, h.ansi) }
 }
 
 test "highlights json" {

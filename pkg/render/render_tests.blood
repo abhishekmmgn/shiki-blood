@@ -25,12 +25,13 @@ test "writing tokens allocates nothing once the output has room" {
     let colors: Vec<str> = ["", "#111111"]
     let src = "a & b\n"
     let lines = split_lines(src)
-    lines[0].tokens.push(textmate.LineToken { lo: 0u32, hi: 5u32, meta: 1u32 << 15u32 })
+    let tokens: Vec<textmate.LineToken> = [textmate.LineToken { lo: 0u32, hi: 5u32, meta: 1u32 << 15u32 }]
+    lines[0].last = 1u32
     let html_styles = HtmlStyles.new(theme, colors)
     let ansi_styles = AnsiStyles.new(theme, colors)
     let out = std.bytes.Bytes.with_capacity(4096)
     let before = std.perf.heap_allocs()
-    write_html(mut out, src, lines, html_styles)
-    write_ansi(mut out, src, lines, ansi_styles)
+    write_html(mut out, src, lines, tokens, html_styles)
+    write_ansi(mut out, src, lines, tokens, ansi_styles)
     assert std.perf.heap_allocs() == before
 }
