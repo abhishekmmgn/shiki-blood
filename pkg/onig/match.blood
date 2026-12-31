@@ -19,67 +19,20 @@ priv struct CallFrame { back_to: u32, pos: u32, parent: u32 }
 /// Backtracking steps allowed per attempt, the same as Oniguruma's default retry limit.
 priv const MAX_BACKTRACKS: u64 = 10_000_000
 
-/// Where a search runs.
-@derive(Copy)
-priv struct Subject { start: u64, allow_a: bool, allow_g: bool }
+/// Calls of groups (`\g<name>`) allowed per attempt.
+priv const MAX_CALLS: u64 = 1_000_000
 
+/// Where to go after a look: to its target if it held and has one; past it otherwise.
+@overflow(wrap)
 @inline
-priv fn char_len(b: u8) -> u64 { if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 } }
-
-/// Start of the character that ends just before `pos`. `pos` must not be 0.
-@inline
-priv fn char_before(line: [u8], pos: u64) -> u64 {
-    let p = pos - 1
-    while p > 0 && line[p] & 0xC0 == 0x80 { p -= 1 }
-    p
+priv fn after_look(pc: u32, to: u32, mut ok: bool) -> u32 {
+    if to == NONE { return pc + 1 }
+    if ok { return to }
+    ok = true
+    pc + 1
 }
 
-/// Length of the character at `pos` if it is in the set, else 0.
-@inline
-priv fn step(sets: Sets, line: [u8], set: u32, pos: u64) -> u64 {
-    if pos >= line.len() { return 0 }
-    let b = line[pos]
-    if b < 0x80 { return if has_ascii(sets.all[set.to_u64()], b) { 1 } else { 0 } }
-    let s = scalar_at(line, pos)
-    if has_wide(sets, set, s.0) { s.1 } else { 0 }
-}
-
-/// Whether `text[off..off + n]` is what `line` has at `pos`.
-@inline
-priv fn text_at(text: Vec<u8>, off: u64, n: u64, line: [u8], pos: u64) -> bool {
-    if pos + n > line.len() { return false }
-    for i in 0..n {
-        if line[pos + i] != text[off + i] { return false }
-    }
-    true
-}
-
-priv fn word_at(line: [u8], pos: u64) -> bool {
-    if pos >= line.len() { return false }
-    let b = line[pos]
-    if b < 0x80 { return (b >= '0' && b <= '9') || b == '_' || ((b | 32) >= 'a' && (b | 32) <= 'z') }
-    in_table(Table.Word, scalar_at(line, pos).0)
-}
-
-priv fn word_edge(line: [u8], pos: u64) -> bool {
-    let before = pos > 0 && word_at(line, char_before(line, pos))
-    before != word_at(line, pos)
-}
-
-priv fn holds(place: Place, line: [u8], pos: u64, sub: Subject) -> bool {
-    match place {
-        // Not after a final newline: Oniguruma sees no empty last line there.
-        Place.LineStart => pos == 0 || (pos < line.len() && line[pos - 1] == '\n')
-        Place.LineEnd => pos == line.len() || line[pos] == '\n'
-        Place.WordEdge => word_edge(line, pos)
-        Place.NotWordEdge => !word_edge(line, pos)
-        Place.TextStart => sub.allow_a && pos == 0
-        Place.SearchStart => sub.allow_g && pos == sub.start
-        Place.TextEnd => pos == line.len()
-        Place.TextEndNewline => pos == line.len() || (pos + 1 == line.len() && line[pos] == '\n')
-    }
-}
-
+@overflow(wrap)
 @inline
 priv fn push(mut s: Scratch, kind: u32, pc: u32, pos: u64, more: u32) {
     s.stack.push(Frame { kind, pc, pos: pos.to_u32(), more })
@@ -150,19 +103,29 @@ priv fn repeated(s: Scratch, line: [u8], n: u32, fold: bool, pos: u64) -> Option
 
 /// Match the code at `entry` against `line` from exactly `at`. Returns the end of the match, with captures left in
 /// `s.slots`. When it fails, every slot is as it was before.
+@overflow(wrap)
 priv fn run(p: Pool, line: [u8], entry: u32, at: u64, sub: Subject, mut s: Scratch) -> Option<u64> {
     let pc = entry
     let pos = at
     let budget = MAX_BACKTRACKS
+    let insts = p.code.insts.view_of()
+    let text = p.code.text.view_of()
+    let guards = p.code.guards.view_of()
     s.stack.clear()
     s.calls.clear()
     while true {
         let ok = true
-        match p.code.insts[pc.to_u64()] {
+        match insts[pc.to_u64()] {
             Inst.Match => { return .Some(pos) }
             Inst.Text { off, len } => {
-                ok = text_at(p.code.text, off.to_u64(), len.to_u64(), line, pos)
+                ok = text_at(text, off.to_u64(), len.to_u64(), line, pos)
                 pos += len.to_u64()
+                pc += 1
+            }
+            Inst.TextFold { off, len } => {
+                let end = folded_at(text, off.to_u64(), len.to_u64(), line, pos)
+                ok = end != NOT_THERE
+                pos = end
                 pc += 1
             }
             Inst.One { set } => {
@@ -196,38 +159,46 @@ priv fn run(p: Pool, line: [u8], entry: u32, at: u64, sub: Subject, mut s: Scrat
                 pc += 1
             }
             Inst.Split { next, other, a, b } => {
-                if a != ANY_NEXT && !first_at(p.code.guards[a.to_u64()], line, pos) {
-                    pc = other
-                } else {
-                    if b == ANY_NEXT || first_at(p.code.guards[b.to_u64()], line, pos) { push(mut s, CHOICE, other, pos, 0) }
+                let row = row_at(line, pos)
+                if allows(guards, a, row) {
+                    if allows(guards, b, row) { push(mut s, CHOICE, other, pos, 0) }
                     pc = next
+                } else {
+                    pc = other
                 }
             }
-            Inst.Switch { table } => {
-                let k = if pos >= line.len() { 129u64 } else if line[pos] < 0x80 { line[pos].to_u64() } else { 128u64 }
-                pc = p.code.tables[table.to_u64() + k]
+            Inst.Switch { table } => { pc = p.code.tables[table.to_u64() + row_at(line, pos)] }
+            Inst.SwitchBack { table } => {
+                pc = p.code.tables[table.to_u64() + (if pos == 0 { AT_EDGE } else { row_of(line[pos - 1]) })]
             }
             Inst.Fail => { ok = false }
-            Inst.BehindSet { set, neg } => {
+            Inst.BehindSet { set, to, neg } => {
                 ok = (pos > 0 && step(p.sets, line, set, char_before(line, pos)) > 0) != neg
-                pc += 1
+                pc = after_look(pc, to, mut ok)
             }
-            Inst.AheadSet { set, neg } => {
+            Inst.AheadSet { set, to, neg } => {
                 ok = (step(p.sets, line, set, pos) > 0) != neg
-                pc += 1
+                pc = after_look(pc, to, mut ok)
             }
-            Inst.BehindText { off, len, neg } => {
+            Inst.BehindText { off, to, len, neg } => {
                 let n = len.to_u64()
-                ok = (pos >= n && text_at(p.code.text, off.to_u64(), n, line, pos - n)) != neg
-                pc += 1
+                ok = (pos >= n && text_at(text, off.to_u64(), n, line, pos - n)) != neg
+                pc = after_look(pc, to, mut ok)
             }
-            Inst.AheadText { off, len, neg } => {
-                ok = text_at(p.code.text, off.to_u64(), len.to_u64(), line, pos) != neg
-                pc += 1
+            Inst.AheadText { off, to, len, neg } => {
+                ok = text_at(text, off.to_u64(), len.to_u64(), line, pos) != neg
+                pc = after_look(pc, to, mut ok)
             }
             Inst.Jump { to } => { pc = to }
             Inst.Save { slot } => {
                 set_slot(mut s, slot, pos.to_u32())
+                pc += 1
+            }
+            Inst.SaveLast { slot, from } => {
+                if pos.to_u32() > s.slots[from.to_u64()] {
+                    set_slot(mut s, slot, char_before(line, pos).to_u32())
+                    set_slot(mut s, slot + 1, pos.to_u32())
+                }
                 pc += 1
             }
             Inst.Progress { slot, exit } => {
@@ -275,6 +246,11 @@ priv fn run(p: Pool, line: [u8], entry: u32, at: u64, sub: Subject, mut s: Scrat
                 pc += 1
             }
             Inst.Call { to } => {
+                // A group that calls itself without using up text never ends.
+                if s.calls.len() >= MAX_CALLS {
+                    while s.stack.len() > 0 { abandon(mut s) }
+                    return .None
+                }
                 s.calls.push(CallFrame { back_to: pc + 1, pos: pos.to_u32(), parent: s.slots[s.call_slot] })
                 set_slot(mut s, s.call_slot.to_u32(), (s.calls.len() - 1).to_u32())
                 pc = to
@@ -299,6 +275,7 @@ priv fn run(p: Pool, line: [u8], entry: u32, at: u64, sub: Subject, mut s: Scrat
 }
 
 /// Go back to the latest choice. Returns false when there is none left.
+@overflow(wrap)
 priv fn retreat(p: Pool, line: [u8], mut s: Scratch, mut pc: u32, mut pos: u64) -> bool {
     while s.stack.len() > 0 {
         let top = s.stack.len() - 1
@@ -350,10 +327,11 @@ priv fn retreat(p: Pool, line: [u8], mut s: Scratch, mut pc: u32, mut pos: u64) 
 }
 
 /// End a greedy run at the last place from `pos` back to `floor` where the code after it can go on.
+@overflow(wrap)
 priv fn shorten(p: Pool, line: [u8], mut s: Scratch, pc: u32, mut pos: u64, floor: u64, then: u16) -> bool {
     if then != ANY_NEXT {
-        let next = p.code.guards[then.to_u64()]
-        while !first_at(next, line, pos) {
+        let guards = p.code.guards.view_of()
+        while !allows(guards, then, row_at(line, pos)) {
             if pos <= floor { return false }
             pos = char_before(line, pos)
         }
@@ -363,11 +341,12 @@ priv fn shorten(p: Pool, line: [u8], mut s: Scratch, pc: u32, mut pos: u64, floo
 }
 
 /// End a lazy run of `count` characters at the first place from `pos` on where the code after it can go on.
+@overflow(wrap)
 priv fn lengthen(p: Pool, line: [u8], mut s: Scratch, pc: u32, mut pos: u64, count: u32) -> bool {
     if p.code.insts[pc.to_u64()] is .Run { set, min: _, max, mode: _, then } {
-        let next = p.code.guards[then.to_u64()]
+        let guards = p.code.guards.view_of()
         let done = count
-        while !first_at(next, line, pos) {
+        while !allows(guards, then, row_at(line, pos)) {
             let n = if max != NO_LIMIT && done >= max.to_u32() { 0u64 } else { step(p.sets, line, set, pos) }
             if n == 0 { return false }
             pos += n

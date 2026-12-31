@@ -117,3 +117,101 @@ test "many alternatives keep their order" {
     assert one("(?:a|ab|abc|b)$", "abc") == "0: 0-3"
     assert one("(?:x|y||z|w)b", "zb") == "0: 0-2"
 }
+
+test "an exact count followed by ? is optional, a range is lazy" {
+    assert one("^a{2}?$", "a") == "none"
+    assert one("^a{2}?$", "aa") == "0: 0-2"
+    assert one("^a{2,2}?$", "") == "none"
+}
+
+test "class members that are easy to misread" {
+    assert one("[[:xdigit:]]", "xa") == "0: 1-2"
+    assert one("[\\H]", "fg") == "0: 1-2"
+    assert one("[#-&&b]", "$$b") == "none"
+    assert one("(?i)[À-Æ]", "à") == "0: 0-2"
+    assert one("(?x) a + # one or more", "aa") == "0: 0-2"
+}
+
+test "refuses what it does not support instead of guessing" {
+    for p in ["\\p{alpha", "a\\Kb", "\\R", "\\X", "\\k<0>", "\\k<4294967297>", "[[:graph:]]", "(?:(?<a>x)|(?<a>y))\\k<a>"] { assert one(p, "a") == "bad" }
+    assert one("(?:){10000}{10000}{10000}", "a") == "bad"
+    let long = "a"
+    for _ in 0..10_000 { long.push("{1,1}") }
+    assert one(long, "a") == "bad"
+}
+
+test "loops that mix single characters with longer parts" {
+    assert one("(?:[^{}]|\\{[^}]*})*}", "a{b}c}") == "0: 0-6"
+    assert one("^(?:[^{}]|\\{[^}]*})*b", "a{b}bab") == "0: 0-7"
+    assert one("^(?:a|bc)*(?:bca|b)", "abcabc") == "0: 0-5"
+    assert one("(?:x|yz)*+x", "xyzx") == "none"
+    assert one("^(?:x|yz)+y", "xyzyzy") == "0: 0-6"
+}
+
+test "alternatives that only look" {
+    assert one("(?:(?<=\\.\\.\\.)|(?<!\\.))a", ".a ...a") == "0: 6-7"
+    assert one("(?:(?=ab)|(?!a)|(?<=x))\\w", "ac xac") == "0: 1-2"
+    assert one("(?:(?<=(a))|(?<!b))c", "ac") == "0: 1-2 0-1"
+}
+
+test "groups that call each other for ever give up" {
+    assert one("(\\g<2>)(\\g<1>)", "a") == "none"
+}
+
+test "a leading .* is tried only where the search or a line starts" {
+    assert one("(?<!b).*c", "bac") == "0: 0-3"
+    assert shown(["(?<=a).*c"], "bac", 0) == "none"
+    assert shown(["(?<=a).*c"], "bac", 2) == "0: 2-3"
+    assert shown([".*c|.+d"], "ab\nxc", 0) == "0: 3-5"
+}
+
+test "blanks before a match do not hide it" {
+    assert one("\\s*(?:=|x)", "a  \t=") == "0: 1-5"
+    assert one("\\s*$", "a  ") == "0: 1-3"
+    assert one(" *é", "a  é") == "0: 1-5"
+    assert one("\\s*(?=\\s)b?", "a  c") == "0: 1-2"
+}
+
+test "sharing the beginnings of alternatives keeps their order" {
+    assert one("(?:for|foreach|function)", "foreach") == "0: 0-3"
+    assert one("(?:for|foreach|function)$", "foreach") == "0: 0-7"
+    assert one("(?:ab|\\w|ac)d?", "acd") == "0: 0-1"
+    assert one("(?:ab|\\w|ac)d", "acd") == "0: 0-3"
+    assert one("(?:a(b)|a(c)|ab(d))$", "abd") == "0: 0-3 x x 2-3"
+}
+
+test "words in any case" {
+    assert one("(?i)(?:break|book)s", "BOOKS") == "0: 0-5"
+    assert one("(?i)task-1", "TaſK-1") == "0: 0-7"
+    assert one("(?i)task", "tas") == "none"
+}
+
+test "a captured loop keeps its last round" {
+    assert one("([^{}]|\\{[^}]*})*}", "ab{c}de}") == "0: 0-8 6-7"
+    assert one("([^{}]|\\{[^}]*})*}", "ab{c}}") == "0: 0-6 2-5"
+    assert one("(?:([^{}]|\\{([^}])*})*)e", "ab{cd}xe") == "0: 0-8 6-7 4-5"
+    assert one("(a|bc)*$", "") == "0: 0-0 x"
+}
+
+test "rewinding a pool drops only the later patterns" {
+    let pool: Pool = Pool.new()
+    let scratch = Scratch.new()
+    let caps = Vec.new<Span>()
+    let keep = pool.intern("[a-c]+(x)?") catch { BadPattern { at: _, why: _ } => return }
+    let s = Scanner.new([keep])
+    let m = pool.mark()
+    for round in 0..3 {
+        let id = pool.intern("(?i)end-$round|[x-z]") catch { BadPattern { at: _, why: _ } => return }
+        assert id == 1
+        let t = Scanner.new([id])
+        assert t.find(mut pool, "--END-$round", 10 + round, 0, true, true, mut scratch, mut caps) == .Some(0)
+        assert caps[0] == Span { lo: 2, hi: 7 }
+        assert (pool.intern("(") ?? NONE) == NONE
+        assert pool.len() == 2
+        pool.rewind(m)
+        assert pool.len() == 1
+        assert s.find(mut pool, "-abx", 20 + round, 0, true, true, mut scratch, mut caps) == .Some(0)
+        assert caps[1] == Span { lo: 3, hi: 4 }
+    }
+    assert (pool.intern("[a-c]+(x)?") ?? NONE) == keep
+}

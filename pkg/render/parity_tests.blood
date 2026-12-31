@@ -35,6 +35,7 @@ priv fn boolean(v: std.json.Value) -> bool {
 }
 
 priv fn case_theme(data: std.json.Value, name: str) -> Theme fails { std.json.Bad } {
+    if name == "" { return fallback_theme() }
     let json = text(member(member(data, "themes"), name))
     theme_from_json(json)?
 }
@@ -185,19 +186,20 @@ test "options parse as the reference CLI parses them" {
             let args = string_list(item(c, 0))
             let e = item(c, 1)
             let got = parse_cli(args)
-            let theme = member(e, "theme").as_str()
             let flags = member(e, "flags")
-            // A repeated theme fails in the original whatever its values are.
-            let same = (theme.is_none() || got.theme == text(member(e, "theme")))
+            // `file` stands for a number pushed as a file, whichever option did it.
+            let bad = member(e, "bad").as_str()
+            let same_bad = if bad is .Some("file") { got.bad_value.is_some() } else { shown(got.bad_value) == shown(bad) }
+            let same = got.theme == text(member(e, "theme"))
                 && shown(got.lang) == shown(member(e, "lang").as_str())
                 && got.html == boolean(member(e, "html"))
                 && got.list_themes == boolean(item(flags, 0))
                 && got.list_langs == boolean(item(flags, 1))
                 && got.help == boolean(item(flags, 2))
                 && got.version == boolean(item(flags, 3))
-                && std.text.join(got.files, "\x1f") == std.text.join(string_list(member(e, "files")), "\x1f")
-                && got.files.len() == member(e, "files").len()
-                && shown(got.bad_value) == shown(member(e, "bad").as_str())
+                && (member(e, "files").is_null() || (got.files.len() == member(e, "files").len()
+                    && std.text.join(got.files, "\x1f") == std.text.join(string_list(member(e, "files")), "\x1f")))
+                && same_bad
             if !same && wrong.len() < 10 { wrong.push(std.text.join(args, " ")) }
         }
         assert std.text.join(wrong, "\n") == ""

@@ -30,14 +30,14 @@ priv struct Set {
     len: u32
 }
 
-priv struct Sets { all: Vec<Set>, items: Vec<Item>, by_source: Map<str, u32> }
+priv struct Sets { all: Vec<Set>, items: Vec<Item> }
 
 /// Ids of the two sets every pool starts with.
 const NOT_NEWLINE: u32 = 0
 const ANYTHING: u32 = 1
 
 priv fn sets_new() -> Sets {
-    let s = Sets { all: Vec.new<Set>(), items: Vec.new<Item>(), by_source: Map.new<str, u32>() }
+    let s = Sets { all: Vec.new<Set>(), items: Vec.new<Item>() }
     s.all.push(Set { lo: ~(1u64 << 10), hi: ~0u64, wide: WIDE_ALL, neg: false, both: NONE, off: 0, len: 0 })
     s.all.push(Set { lo: ~0u64, hi: ~0u64, wide: WIDE_ALL, neg: false, both: NONE, off: 0, len: 0 })
     s
@@ -142,8 +142,7 @@ priv fn draft_fold(mut d: Draft) {
                 // Long s and the Kelvin sign fold into ASCII.
                 if lo <= 0x17F && hi >= 0x17F { d.hi |= LETTER_S }
                 if lo <= 0x212A && hi >= 0x212A { d.hi |= LETTER_K }
-                let other = other_case(lo)
-                if lo == hi && other != lo { d.items.push(Item.Range { lo: other, hi: other }) }
+                draft_other_cases(mut d, lo, hi)
             }
             Item.In { table: Table.Upper } => { d.items.push(Item.In { table: Table.Lower }) }
             Item.In { table: Table.Lower } => { d.items.push(Item.In { table: Table.Upper }) }
@@ -153,6 +152,24 @@ priv fn draft_fold(mut d: Draft) {
     d.hi |= ((d.hi & UPPER_HI) << 32) | ((d.hi & LOWER_HI) >> 32)
     if d.hi & LETTER_S != 0 { d.items.push(Item.Range { lo: 0x17F, hi: 0x17F }) }
     if d.hi & LETTER_K != 0 { d.items.push(Item.Range { lo: 0x212A, hi: 0x212A }) }
+}
+
+/// Add the other case of every character in `lo..=hi`, as few ranges as possible.
+priv fn draft_other_cases(mut d: Draft, lo: u32, hi: u32) {
+    let run: Option<Span> = .None
+    for c in std.num.max(lo, 0xC0u32)..(std.num.min(hi, 0x45Fu32) + 1) {
+        let other = other_case(c)
+        if other == c { continue }
+        if run is .Some(s) {
+            if s.hi + 1 == other {
+                run = .Some(Span { lo: s.lo, hi: other })
+                continue
+            }
+            d.items.push(Item.Range { lo: s.lo, hi: s.hi })
+        }
+        run = .Some(Span { lo: other, hi: other })
+    }
+    if run is .Some(s) { d.items.push(Item.Range { lo: s.lo, hi: s.hi }) }
 }
 
 /// The other case of a letter above U+007F in the regular Latin, Greek and Cyrillic blocks; else `c`.
@@ -185,7 +202,7 @@ priv fn draft_sub(mut d: Draft, s: Sets, id: u32) {
     let sub = s.all[id.to_u64()]
     d.lo |= sub.lo
     d.hi |= sub.hi
-    d.items.push(Item.Sub { set: id })
+    if sub.wide != WIDE_NONE { d.items.push(Item.Sub { set: id }) }
 }
 
 /// Store a finished draft. `both` is a set to intersect with, or `NONE`.

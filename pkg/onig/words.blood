@@ -1,0 +1,146 @@
+/// Shares common beginnings between alternatives: `for|foreach|function` becomes `f(?:or(?:|each)|unction)`. The order in
+/// which matches are tried stays the same.
+namespace onig
+
+/// Alternatives that begin with the same item. `first` is what they can start with.
+priv struct Family { arms: Vec<Vec<u32>>, first: First }
+
+/// Rewrite every alternation below `id`, except in lookbehinds, whose alternatives are placed one by one.
+priv fn share_beginnings(mut t: Ast, sets: Sets, id: u32) {
+    match t.nodes[id.to_u64()] {
+        Node.Cat { off, len } => {
+            for i in off.to_u64()..(off + len).to_u64() { share_beginnings(mut t, sets, t.kids[i]) }
+        }
+        Node.Alt { off, len } => {
+            for i in off.to_u64()..(off + len).to_u64() { share_beginnings(mut t, sets, t.kids[i]) }
+            share_arms(mut t, sets, id, off.to_u64(), len.to_u64())
+        }
+        Node.Rep { kid, min: _, max: _, mode: _ } => share_beginnings(mut t, sets, kid)
+        Node.Group { n: _, kid } => share_beginnings(mut t, sets, kid)
+        Node.Atomic { kid } => share_beginnings(mut t, sets, kid)
+        Node.Look { kid, behind, neg: _ } => { if !behind { share_beginnings(mut t, sets, kid) } }
+        _ => {}
+    }
+}
+
+priv fn share_arms(mut t: Ast, sets: Sets, id: u32, off: u64, len: u64) {
+    let families = Vec.new<Family>()
+    let shared = false
+    for i in off..(off + len) {
+        let arm = items_of(t, t.kids[i])
+        let f = first_of(t, sets, t.kids[i])
+        let first = if f.open { first_all() } else { f }
+        // An arm may move up to its family only past arms that cannot start with the same byte.
+        let home: Option<u64> = .None
+        for back in 0..families.len() {
+            let k = families.len() - 1 - back
+            if same_item(t, sets, families[k].arms[0], arm, 0) {
+                home = .Some(k)
+                break
+            }
+            if meet(families[k].first, first) { break }
+        }
+        if home is .Some(k) {
+            families[k].first = first_join(families[k].first, first, false)
+            families[k].arms.push(move arm)
+            shared = true
+        } else {
+            families.push(Family { arms: [move arm], first })
+        }
+    }
+    if !shared { return }
+    let whole = Vec.new<u32>()
+    for f in families { whole.push(family_node(mut t, sets, f)) }
+    let made = ast_join(mut t, whole, true)
+    t.nodes[id.to_u64()] = t.nodes[made.to_u64()]
+}
+
+/// One node for a family: what all arms begin with, then the rest of each.
+priv fn family_node(mut t: Ast, sets: Sets, f: Family) -> u32 {
+    let same: u64 = 0
+    if f.arms.len() == 1 { return ast_join(mut t, f.arms[0], false) }
+    while true {
+        let all = for a in f.arms {
+            if !same_item(t, sets, f.arms[0], a, same) { break false }
+        } else {
+            true
+        }
+        if !all { break }
+        same += 1
+    }
+    let parts = Vec.new<u32>()
+    for k in 0..same { parts.push(f.arms[0][k]) }
+    let rests = Vec.new<u32>()
+    for a in f.arms {
+        let rest = Vec.new<u32>()
+        for k in same..a.len() { rest.push(a[k]) }
+        rests.push(ast_join(mut t, rest, false))
+    }
+    let tail = ast_join(mut t, rests, true)
+    share_beginnings(mut t, sets, tail)
+    parts.push(tail)
+    ast_join(mut t, parts, false)
+}
+
+priv fn items_of(t: Ast, id: u32) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    match t.nodes[id.to_u64()] {
+        Node.Empty => {}
+        Node.Cat { off, len } => {
+            for i in off.to_u64()..(off + len).to_u64() { out.push(t.kids[i]) }
+        }
+        _ => { out.push(id) }
+    }
+    out
+}
+
+priv fn meet(x: First, y: First) -> bool {
+    x.lo & y.lo != 0 || x.hi & y.hi != 0 || (x.wide && y.wide) || (x.end && y.end)
+}
+
+/// Whether two sequences have the same character, character set or place at `at`.
+priv fn same_item(t: Ast, sets: Sets, x: Vec<u32>, y: Vec<u32>, at: u64) -> bool {
+    if at >= x.len() || at >= y.len() { return false }
+    match (t.nodes[x[at].to_u64()], t.nodes[y[at].to_u64()]) {
+        (Node.Lit { off: a, len: n }, Node.Lit { off: b, len: m }) => {
+            if n != m { return false }
+            for i in 0..n.to_u64() {
+                if t.text[a.to_u64() + i] != t.text[b.to_u64() + i] { return false }
+            }
+            true
+        }
+        (Node.One { set: a }, Node.One { set: b }) => same_set(sets, a, b)
+        (Node.At { place: a }, Node.At { place: b }) => a == b
+        _ => false
+    }
+}
+
+/// Whether two sets are plainly the same. May say no for equal sets that are written differently.
+priv fn same_set(s: Sets, a: u32, b: u32) -> bool {
+    if a == b { return true }
+    let x = s.all[a.to_u64()]
+    let y = s.all[b.to_u64()]
+    if x.lo != y.lo || x.hi != y.hi || x.wide != y.wide || x.neg != y.neg || x.both != NONE || y.both != NONE || x.len != y.len { return false }
+    for i in 0..x.len.to_u64() {
+        let same = match (s.items[x.off.to_u64() + i], s.items[y.off.to_u64() + i]) {
+            (Item.Range { lo: p, hi: q }, Item.Range { lo: r, hi: u }) => p == r && q == u
+            (Item.In { table: p }, Item.In { table: q }) => p == q
+            (Item.NotIn { table: p }, Item.NotIn { table: q }) => p == q
+            _ => false
+        }
+        if !same { return false }
+    }
+    true
+}
+
+/// The lowercase letter whose two cases (and long s or the Kelvin sign) are exactly this set; else 0.
+priv fn folded_letter(s: Sets, id: u32) -> u8 {
+    let set = s.all[id.to_u64()]
+    let small = (set.hi & LOWER_HI) >> 32
+    if set.lo != 0 || set.neg || set.both != NONE || small.popcount() != 1 || set.hi != (small | small << 32) { return 0 }
+    let c = (small.trailing_zeros() + 96).to_u8()
+    let extra: u32 = if c == 's' { 0x17F } else if c == 'k' { 0x212A } else { 0 }
+    if extra == 0 { return if set.wide == WIDE_NONE { c } else { 0 } }
+    if set.len != 1 { return 0 }
+    if s.items[set.off.to_u64()] is .Range { lo, hi } && lo == extra && hi == extra { c } else { 0 }
+}
