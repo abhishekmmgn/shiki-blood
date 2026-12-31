@@ -1,0 +1,61 @@
+/// Highlights source code as Shiki does: tokenizer, theme and output joined together.
+namespace shiki_blood
+
+/// The theme, language or built-in data could not be used.
+pub enum SetupError { UnknownTheme, BadData }
+
+/// One language and one theme, loaded and ready. Patterns compile as they are first needed.
+pub struct Highlighter {
+    priv registry: textmate.Registry<textmate.OnigMatcher>
+    /// `.None` for plain text.
+    priv grammar: Option<u64>
+    priv html: render.HtmlStyles
+    priv ansi: render.AnsiStyles
+}
+
+/// Load `lang` (a name, an alias, or anything else for plain text) and a built-in theme.
+pub fn Highlighter.new(lang: str, theme_name: str) -> Highlighter fails { SetupError } {
+    let .Some(theme_json) = grammars.theme(theme_name) else { fail .UnknownTheme }
+    let theme: render.Theme = render.theme_from_json(theme_json) catch { std.json.Bad { .. } => fail .BadData }
+    let registry = textmate.Registry.new(theme.fg, theme.bg, theme.settings)
+    let grammar: Option<u64> = .None
+    if grammars.resolve(lang) is .Some(name) {
+        for json in grammars.sources(name) {
+            registry.add_grammar(json) catch { textmate.GrammarError { .. } => fail .BadData }
+        }
+        grammar = registry.grammar(name)
+    }
+    let html = render.HtmlStyles.new(theme, registry.colors().view_of())
+    let ansi = render.AnsiStyles.new(theme, registry.colors().view_of())
+    Highlighter { registry: move registry, grammar, html: move html, ansi: move ansi }
+}
+
+/// Append the highlighted form of `src`, which must be valid UTF-8.
+pub fn Highlighter.write(mut h: Highlighter, src: [u8], as_html: bool, mut out: std.bytes.Bytes) fails { textmate.PatternError } {
+    let lines: Vec<render.Line> = render.split_lines(src)
+    let .Some(grammar) = h.grammar else {
+        if as_html { render.write_plain_html(mut out, src, lines, h.html) } else { render.write_plain_ansi(mut out, src, lines, h.ansi) }
+        return
+    }
+    let state = textmate.State.initial()
+    for i in 0..lines.len() {
+        let lo = lines[i].lo.to_u64()
+        let hi = lines[i].hi.to_u64()
+        if hi > lo { state = h.registry.tokenize_line(grammar, src[lo..hi], state, mut lines[i].tokens)? }
+    }
+    if as_html { render.write_html(mut out, src, lines, h.html) } else { render.write_ansi(mut out, src, lines, h.ansi) }
+}
+
+test "highlights json" {
+    let h = Highlighter.new("json", "vitesse-dark")?
+    let out = std.bytes.Bytes.new()
+    h.write("{}", true, mut out)?
+    assert out.to_str()?.contains("<span style=\"color:#666666\">{}</span>")
+}
+
+test "an unknown language is plain text" {
+    let h = Highlighter.new("cobol", "github-light")?
+    let out = std.bytes.Bytes.new()
+    h.write("a<b", true, mut out)?
+    assert out.to_str()?.contains("<span class=\"line\"><span>a&#x3C;b</span></span>")
+}

@@ -1,13 +1,90 @@
+/// Command line: the options and output of Shiki's own CLI, for the built-in languages and themes.
 namespace shiki_blood
 
-pub fn greet() -> str {
-    "hello from shiki_blood\n"
+const HELP: str = "shiki-blood/0.1.0
+
+Usage:
+  $$ shiki-blood [files] [options]
+
+Options:
+  --theme <theme>    Color theme to use (default: vitesse-dark)
+  --lang <lang>      Programming language
+  --format <format>  Output format (ansi, html) (default: ansi)
+  --list-themes      List all available themes
+  --list-langs       List all available languages
+  -h, --help         Display this message
+  -v, --version      Display version number
+"
+
+priv fn extension(path: str) -> str {
+    let b: [u8] = path
+    let at = b.len()
+    while at > 0 && b[at - 1] != '/' {
+        at -= 1
+        if b[at] == '.' {
+            // A leading dot starts a hidden file's name, not an extension.
+            if at == 0 || b[at - 1] == '/' { return "" }
+            let ext: str = path[at + 1..b.len()].clone()
+            return std.text.ascii_lower_str(ext)
+        }
+    }
+    ""
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+priv fn complain(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("shiki-blood: $text")
+    1u8
 }
 
-test "greets" {
-    assert greet() == "hello from shiki_blood\n"
+priv fn render_one(src: str, lang: str, options: render.CliOptions, mut out: std.bytes.Bytes) -> u8 needs { std.sys.Stdio } {
+    let h = Highlighter.new(std.text.ascii_lower_str(lang), options.theme) catch {
+        SetupError.UnknownTheme => return complain("theme `${options.theme}` is not built in"),
+        SetupError.BadData => return complain("built-in data is damaged"),
+    }
+    h.write(src, options.html, mut out) catch {
+        textmate.PatternError { pattern, why, .. } => return complain("cannot compile pattern ($why): $pattern"),
+    }
+    out.push_byte('\n')
+    0u8
+}
+
+priv fn list(names: Vec<str>, mut out: std.bytes.Bytes) {
+    for n in names { out.push_str(n); out.push_byte('\n') }
+}
+
+priv fn run(args: [str], mut out: std.bytes.Bytes) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let options = render.parse_cli(args)
+    if options.help { out.push_str(HELP) }
+    if options.version { out.push_str("shiki-blood/0.1.0\n") }
+    if options.list_themes { list(grammars.themes(), mut out); return 0u8 }
+    if options.list_langs { list(grammars.langs(), mut out); return 0u8 }
+    if options.bad_value is .Some(name) { return complain("bad value for --$name") }
+    if options.files.len() == 0 {
+        if options.help || options.version { return 0u8 }
+        let input: str = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.into_str_lossy()
+        return render_one(input, options.lang ?? "text", options, mut out)
+    }
+    for path in options.files {
+        let raw = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return complain("cannot read $path") }
+        let input: str = std.Vec.into_str_lossy(move raw)
+        let lang = options.lang ?? extension(path)
+        let code = render_one(input, lang, options, mut out)
+        if code != 0u8 { return code }
+    }
+    0u8
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let out = std.bytes.Bytes.new()
+        let code = run(std.os.args(), mut out)?
+        if code == 0u8 { std.sys.Stdio.write_out(out)? }
+        code
+    }
+}
+
+test "extensions" {
+    assert extension("a/b.TS") == "ts"
+    assert extension("a.b/c") == ""
+    assert extension("a/.bashrc") == ""
 }
