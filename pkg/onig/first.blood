@@ -147,7 +147,8 @@ priv fn needs_of(t: Ast, sets: Sets, id: u32, mut out: Vec<Bits>) {
         Node.Rep { kid, min, max: _, mode: _ } => { if min > 0 { needs_of(t, sets, kid, mut out) } }
         Node.Group { n: _, kid } => needs_of(t, sets, kid, mut out)
         Node.Atomic { kid } => needs_of(t, sets, kid, mut out)
-        Node.Look { kid, behind: _, neg } => { if !neg { needs_of(t, sets, kid, mut out) } }
+        // What a lookbehind saw may lie before the match, where the search no longer looks.
+        Node.Look { kid, behind, neg } => { if !neg && !behind { needs_of(t, sets, kid, mut out) } }
         _ => {}
     }
 }

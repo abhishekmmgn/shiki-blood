@@ -25,13 +25,14 @@ priv fn next_from(c: Code, sets: Sets, known: Vec<First>, from: u64, pc: u64) ->
         Inst.NegMark { other } => known[other.to_u64() - from]
         // An atomic group takes its first way through even if what follows then fails, so nothing inside may look past it.
         Inst.AtomicDone => first_all()
-        Inst.BehindSet { set: _, neg: _ } => after
-        Inst.BehindText { off: _, len: _, neg: _ } => after
-        Inst.AheadSet { set, neg } => {
+        Inst.BehindSet { set: _, to, neg: _ } => either(known, from, after, to)
+        Inst.BehindText { off: _, to, len: _, neg: _ } => either(known, from, after, to)
+        Inst.AheadSet { set, to, neg } => {
+            if to != NONE { return either(known, from, after, to) }
             let s = sets.all[set.to_u64()]
             if neg { First { lo: after.lo & ~s.lo, hi: after.hi & ~s.hi, ..after } } else { first_set(s) }
         }
-        Inst.AheadText { off, len: _, neg } => if neg { after } else { first_byte(c.text[off.to_u64()]) }
+        Inst.AheadText { off, to, len: _, neg } => if to != NONE { either(known, from, after, to) } else if neg { after } else { first_byte(c.text[off.to_u64()]) }
         Inst.At { place } => {
             let f = first_place(place)
             if f.open { after } else { f }
@@ -40,12 +41,19 @@ priv fn next_from(c: Code, sets: Sets, known: Vec<First>, from: u64, pc: u64) ->
     }
 }
 
+priv fn either(known: Vec<First>, from: u64, after: First, to: u32) -> First {
+    if to == NONE { after } else { first_join(after, known[to.to_u64() - from], false) }
+}
+
 /// The id of a guard, shared between equal ones. When the ids run out, the guard that rules nothing out.
 priv fn guard_id(mut c: Code, f: First) -> u16 {
     if c.guard_ids.get_view(f) is .Some(id) { return id }
-    if c.guards.len() >= 65_000 { return ANY_NEXT }
-    let id = c.guards.len().to_u16()
-    c.guards.push(f)
+    if c.guards.len() / GUARD_WORDS >= 65_000 { return ANY_NEXT }
+    let id = (c.guards.len() / GUARD_WORDS).to_u16()
+    c.guards.push(f.lo)
+    c.guards.push(f.hi)
+    c.guards.push((if f.wide { 1u64 } else { 0u64 }) | (if f.end { 2u64 } else { 0u64 }))
+    c.guards.push(0)
     c.guard_ids.insert(f, id)
     id
 }
@@ -86,4 +94,34 @@ priv fn look_ahead(mut c: Code, sets: Sets, from: u64) {
             _ => {}
         }
     }
+    thread_jumps(mut c, from)
+}
+
+/// Skip over jumps: go straight to where they lead, and do what is there if that is a jump of another kind.
+priv fn thread_jumps(mut c: Code, from: u64) {
+    for k in from..c.insts.len() {
+        match c.insts[k] {
+            Inst.Split { next, other, a, b } => { c.insts[k] = Inst.Split { next: landing(c.insts, next), other: landing(c.insts, other), a, b } }
+            Inst.Switch { table } => {
+                for e in table.to_u64()..(table.to_u64() + SWITCH_SIZE) { c.tables[e] = landing(c.insts, c.tables[e]) }
+            }
+            Inst.Jump { to } => { c.insts[k] = Inst.Jump { to: landing(c.insts, to) } }
+            _ => {}
+        }
+    }
+    for k in from..c.insts.len() {
+        let .Jump { to } = c.insts[k] else { continue }
+        let there = c.insts[to.to_u64()]
+        if there is .Split { next: _, other: _, a: _, b: _ } || there is .Switch { table: _ } || there is .Match || there is .Fail { c.insts[k] = there }
+    }
+}
+
+priv fn landing(insts: Vec<Inst>, at: u32) -> u32 {
+    let to = at
+    // A cycle of jumps alone cannot be written, but do not rely on it.
+    for _ in 0..100 {
+        let .Jump { to: next } = insts[to.to_u64()] else { return to }
+        to = next
+    }
+    to
 }

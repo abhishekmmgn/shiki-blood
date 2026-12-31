@@ -140,6 +140,20 @@ test "refuses what it does not support instead of guessing" {
     assert one(long, "a") == "bad"
 }
 
+test "loops that mix single characters with longer parts" {
+    assert one("(?:[^{}]|\\{[^}]*})*}", "a{b}c}") == "0: 0-6"
+    assert one("^(?:[^{}]|\\{[^}]*})*b", "a{b}bab") == "0: 0-7"
+    assert one("^(?:a|bc)*(?:bca|b)", "abcabc") == "0: 0-5"
+    assert one("(?:x|yz)*+x", "xyzx") == "none"
+    assert one("^(?:x|yz)+y", "xyzyzy") == "0: 0-6"
+}
+
+test "alternatives that only look" {
+    assert one("(?:(?<=\\.\\.\\.)|(?<!\\.))a", ".a ...a") == "0: 6-7"
+    assert one("(?:(?=ab)|(?!a)|(?<=x))\\w", "ac xac") == "0: 1-2"
+    assert one("(?:(?<=(a))|(?<!b))c", "ac") == "0: 1-2 0-1"
+}
+
 test "groups that call each other for ever give up" {
     assert one("(\\g<2>)(\\g<1>)", "a") == "none"
 }
