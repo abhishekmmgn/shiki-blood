@@ -207,9 +207,9 @@ test "rewinding a pool drops only the later patterns" {
         assert t.find(mut pool, "--END-$round", 10 + round, 0, true, true, mut scratch, mut caps) == .Some(0)
         assert caps[0] == Span { lo: 2, hi: 7 }
         assert (pool.intern("(") ?? NONE) == NONE
-        assert pool.len() == 2
+        assert pool.patterns.len() == 2
         pool.rewind(m)
-        assert pool.len() == 1
+        assert pool.patterns.len() == 1
         assert s.find(mut pool, "-abx", 20 + round, 0, true, true, mut scratch, mut caps) == .Some(0)
         assert caps[1] == Span { lo: 3, hi: 4 }
     }

@@ -5,6 +5,10 @@ namespace shiki_blood
 @derive(Copy)
 pub enum SetupError { UnknownTheme, BadData }
 
+/// Above this many retained items the tokenizer starts afresh at the next file. Ordinary files add a few thousand
+/// in all, so only a long run over very varied input gets here; starting afresh costs a few milliseconds.
+const RETAIN_LIMIT: u64 = 200_000
+
 /// One language and one theme, loaded and ready. Patterns compile as they are first needed.
 pub struct Highlighter {
     priv registry: textmate.Registry<textmate.OnigMatcher>
@@ -15,6 +19,7 @@ pub struct Highlighter {
     // Kept from file to file so that warm runs allocate nothing here.
     priv lines: Vec<render.Line>
     priv tokens: Vec<textmate.LineToken>
+    priv retain_limit: u64
 }
 
 /// Load `lang` (a name, an alias, or anything else for plain text) and a built-in theme.
@@ -36,7 +41,7 @@ pub fn Highlighter.new(lang: str, theme_name: str) -> Highlighter fails { SetupE
     }
     let html = render.HtmlStyles.new(theme, registry.colors().view_of())
     let ansi = render.AnsiStyles.new(theme, registry.colors().view_of())
-    Highlighter { registry: move registry, grammar, html: move html, ansi: move ansi, lines: [], tokens: [] }
+    Highlighter { registry: move registry, grammar, html: move html, ansi: move ansi, lines: [], tokens: [], retain_limit: RETAIN_LIMIT }
 }
 
 /// Append the highlighted form of `src`, which must be valid UTF-8.
@@ -46,6 +51,7 @@ pub fn Highlighter.write(mut h: Highlighter, src: [u8], as_html: bool, mut out: 
         if as_html { render.write_plain_html(mut out, src, h.lines, h.html) } else { render.write_plain_ansi(mut out, src, h.lines, h.ansi) }
         return
     }
+    if h.registry.retained() > h.retain_limit { h.registry.trim() }
     let state = textmate.State.initial()
     h.tokens.clear()
     for i in 0..h.lines.len() {
@@ -70,4 +76,25 @@ test "an unknown language is plain text" {
     let out = std.bytes.Bytes.new()
     h.write("a<b", true, mut out)?
     assert out.to_str()?.contains("<span class=\"line\"><span>a&#x3C;b</span></span>")
+}
+
+test "starting afresh between files keeps memory bounded and output the same" {
+    let bounded = Highlighter.new("shellscript", "vitesse-dark")?
+    bounded.retain_limit = 100
+    let endless = Highlighter.new("shellscript", "vitesse-dark")?
+    endless.retain_limit = std.u64.MAX
+    let got = std.bytes.Bytes.new()
+    let want = std.bytes.Bytes.new()
+    let largest: u64 = 0
+    for i in 0..60 {
+        // Every file has its own heredoc word, so each one adds an end pattern of its own.
+        let src = "cat <<WORD$i\n$$HOME text $i\nWORD$i\nif [ -f x ]; then echo \"$$i\"; fi\n"
+        got.clear()
+        want.clear()
+        bounded.write(src, true, mut got)?
+        endless.write(src, true, mut want)?
+        assert got.to_str()? == want.to_str()?
+        if bounded.registry.retained() > largest { largest = bounded.registry.retained() }
+    }
+    assert endless.registry.retained() > largest
 }

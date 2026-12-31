@@ -110,9 +110,6 @@ pub fn Pool.intern(mut p: Pool, source: str) -> u32 fails { BadPattern } {
 @derive(Copy)
 pub struct Mark { priv patterns: u64, priv insts: u64, priv text: u64, priv tables: u64, priv sets: u64, priv items: u64 }
 
-/// How many patterns the pool holds.
-pub fn Pool.len(p: Pool) -> u64 { p.patterns.len() }
-
 /// Remember how full the pool is, to go back there with `rewind`.
 pub fn Pool.mark(p: Pool) -> Mark {
     Mark {
