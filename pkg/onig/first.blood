@@ -1,0 +1,109 @@
+/// What a match can start with, so that most positions are skipped without running the matcher.
+namespace onig
+
+/// Bytes a match can start with. `end`: it can start at the end of the text. `open`: it can go on without having
+/// looked at the next byte, so whatever follows matters too.
+@derive(Copy)
+priv struct First { a: u64, b: u64, c: u64, d: u64, end: bool, open: bool }
+
+/// Bytes 0xC0 and up, which start every character above U+007F.
+priv const LEADS: u64 = ~0u64
+
+priv fn first_none(open: bool) -> First { First { a: 0, b: 0, c: 0, d: 0, end: false, open } }
+
+/// Any character or the end. Bytes 0x80 to 0xBF never start one.
+priv fn first_all() -> First { First { a: ~0u64, b: ~0u64, c: 0, d: LEADS, end: true, open: false } }
+
+priv fn first_join(x: First, y: First, open: bool) -> First {
+    First { a: x.a | y.a, b: x.b | y.b, c: x.c | y.c, d: x.d | y.d, end: x.end || y.end, open }
+}
+
+@inline
+priv fn first_has(f: First, byte: u8) -> bool {
+    if byte < 64 { (f.a >> byte) & 1 == 1 } else if byte < 128 { (f.b >> (byte - 64)) & 1 == 1 } else if byte < 192 { false } else { (f.d >> (byte - 192)) & 1 == 1 }
+}
+
+priv fn first_of(t: Ast, sets: Sets, id: u32) -> First {
+    match t.nodes[id.to_u64()] {
+        Node.Empty => first_none(true)
+        Node.Lit { off, len: _ } => {
+            let c = t.text[off.to_u64()]
+            let f = first_none(false)
+            if c < 64 { f.a = 1u64 << c } else if c < 128 { f.b = 1u64 << (c - 64) } else { f.d = 1u64 << (c - 192) }
+            f
+        }
+        Node.One { set } => {
+            let s = sets.all[set.to_u64()]
+            First { a: s.lo, b: s.hi, c: 0, d: if s.wide == WIDE_NONE { 0u64 } else { LEADS }, end: false, open: false }
+        }
+        Node.Cat { off, len } => {
+            let f = first_none(true)
+            for i in off.to_u64()..(off + len).to_u64() {
+                let k = first_of(t, sets, t.kids[i])
+                f = first_join(f, k, k.open)
+                if !k.open { break }
+            }
+            f
+        }
+        Node.Alt { off, len } => {
+            let f = first_none(false)
+            for i in off.to_u64()..(off + len).to_u64() {
+                let k = first_of(t, sets, t.kids[i])
+                f = first_join(f, k, f.open || k.open)
+            }
+            f
+        }
+        Node.Rep { kid, min, max: _, mode: _ } => {
+            let k = first_of(t, sets, kid)
+            First { open: k.open || min == 0, ..k }
+        }
+        Node.Group { n: _, kid } => first_of(t, sets, kid)
+        Node.Atomic { kid } => first_of(t, sets, kid)
+        Node.Look { kid, behind, neg } => {
+            if behind || neg { return first_none(true) }
+            // A lookahead that must see a byte limits the match just as a consumed byte does.
+            let k = first_of(t, sets, kid)
+            if k.open { first_none(true) } else { k }
+        }
+        Node.Backref { n: _, fold: _ } => first_all()
+        Node.Call { n: _ } => first_all()
+        Node.At { place } => match place {
+            Place.LineEnd => First { a: 1u64 << 10, b: 0, c: 0, d: 0, end: true, open: false }
+            Place.TextEnd => First { a: 0, b: 0, c: 0, d: 0, end: true, open: false }
+            Place.TextEndNewline => First { a: 1u64 << 10, b: 0, c: 0, d: 0, end: true, open: false }
+            _ => first_none(true)
+        }
+    }
+}
+
+/// First bytes of a whole pattern: nothing follows an open one, so it can match anywhere.
+priv fn first_of_pattern(t: Ast, sets: Sets, root: u32) -> First {
+    let f = first_of(t, sets, root)
+    if f.open { first_all() } else { f }
+}
+
+/// The place every match must start at, if the pattern begins with one.
+priv fn leading_place(t: Ast, id: u32) -> Option<Place> {
+    match t.nodes[id.to_u64()] {
+        Node.At { place } => .Some(place)
+        Node.Cat { off, len: _ } => leading_place(t, t.kids[off.to_u64()])
+        Node.Group { n: _, kid } => leading_place(t, kid)
+        Node.Atomic { kid } => leading_place(t, kid)
+        Node.Look { kid, behind, neg } => if behind || neg { .None } else { leading_place(t, kid) }
+        Node.Alt { off, len } => {
+            let same = leading_place(t, t.kids[off.to_u64()])
+            for i in off.to_u64()..(off + len).to_u64() {
+                if leading_place(t, t.kids[i]) != same { return .None }
+            }
+            same
+        }
+        _ => .None
+    }
+}
+
+priv fn mentions(t: Ast, p: Place) -> bool {
+    for n in t.nodes {
+        if n is .At { place } && place == p { return true }
+    }
+    false
+}

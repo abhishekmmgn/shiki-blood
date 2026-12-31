@@ -1,10 +1,76 @@
 namespace onig
 
-test "an empty scanner finds nothing" {
+/// Captures of the first match as `lo-hi` pairs, `x` for a group that took no part, or "none"/"bad".
+fn shown(patterns: Vec<str>, line: str, start: u64) -> str {
     let pool: Pool = Pool.new()
-    let s: Scanner = Scanner.new(Vec.new<u32>())
-    let scratch: Scratch = Scratch.new()
-    let caps: Vec<Span> = Vec.new<Span>()
-    let line: str = "abc\n"
-    assert s.find(mut pool, line, 1u64, 0u64, true, true, mut scratch, mut caps).is_none()
+    let ids = Vec.new<u32>()
+    for p in patterns {
+        let id = pool.intern(p) catch { BadPattern { at: _, why: _ } => return "bad" }
+        ids.push(id)
+    }
+    let s = Scanner.new(move ids)
+    let scratch = Scratch.new()
+    let caps = Vec.new<Span>()
+    let .Some(w) = s.find(mut pool, line, 1, start, true, true, mut scratch, mut caps) else { return "none" }
+    let out = "$w:"
+    for c in caps {
+        if c.lo == NONE { out.push(" x") } else { out.push(" ${c.lo}-${c.hi}") }
+    }
+    out
+}
+
+fn one(pattern: str, line: str) -> str { shown([pattern.clone()], line, 0) }
+
+test "an empty scanner finds nothing" {
+    assert shown(Vec.new<str>(), "abc\n", 0) == "none"
+}
+
+test "leftmost match wins, then the lowest index" {
+    assert shown(["c", "b", "b"], "abc", 0) == "1: 1-2"
+}
+
+test "line anchors around the final newline" {
+    assert shown(["^"], "a\n", 1) == "none"
+    assert shown(["^"], "a\n", 2) == "none"
+    assert shown(["$"], "a\n", 2) == "0: 2-2"
+    assert shown(["^b"], "a\nb", 1) == "0: 2-3"
+}
+
+test "an inline option takes in the remaining alternatives" {
+    assert one("a(?i)b|c", "aC") == "0: 0-2"
+    assert one("a(?i)b|c", "C") == "none"
+}
+
+test "captures survive loops" {
+    assert one("(?:a|(b))*", "ba") == "0: 0-2 0-1"
+    assert one("(a?)*b", "aab") == "0: 0-3 2-2"
+    assert one("(a|b*)*c", "abc") == "0: 0-3 2-2"
+    assert one("(a)?b\\1", "b") == "none"
+}
+
+test "lookbehind tries alternatives in order, shortest first" {
+    assert one("(?<=^|(^|[^:])\\s)x", "a x") == "0: 2-3 0-1"
+    assert one("(?<=(a)|(ba))x", "bax") == "0: 2-3 1-2 x"
+    assert one("(?<=(ba)|(a))x", "bax") == "0: 2-3 0-2 x"
+    assert one("(?<=(a+))x", "aaax") == "0: 3-4 2-3"
+}
+
+test "possessive and lazy repeats" {
+    assert one("a++a", "aaa") == "none"
+    assert one("a{1,2}+a", "aa") == "0: 0-2"
+    assert one("a*?b", "aab") == "0: 0-3"
+    assert one("a???", "a") == "0: 0-0"
+}
+
+test "a group can call itself" {
+    assert one("(?<b>\\[(?:[^]\\[]|\\g<b>)*])", "x[a[b]c]d") == "0: 1-8 1-8"
+}
+
+test "offsets are bytes" {
+    assert one("\\w+", "- é日x") == "0: 2-8"
+}
+
+test "refuses what it cannot compile" {
+    assert one("(a", "a") == "bad"
+    assert one("*a", "a") == "bad"
 }

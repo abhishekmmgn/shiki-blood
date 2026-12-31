@@ -1,0 +1,48 @@
+/// Differential test driver: prints every match of every pattern on every subject, for comparison with Oniguruma.
+///
+///     drive PATTERNS SUBJECTS
+///
+/// Both files hold entries separated by NUL. `tools` that drive the original print the same lines.
+namespace onig.drive
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: drive PATTERNS SUBJECTS")
+        return
+    }
+    let patterns = std.sys.Fs.read_text(args[0])?.split("\0")
+    let subjects = std.sys.Fs.read_text(args[1])?.split("\0")
+    let pool = onig.Pool.new()
+    let scratch = onig.Scratch.new()
+    let caps = Vec.new<onig.Span>()
+    let out = std.bytes.Bytes.new()
+    for p in 0..patterns.len() {
+        let id = pool.intern(patterns[p]) catch {
+            onig.BadPattern { at, why } => {
+                out.push_str("$p BAD $at $why\n")
+                continue
+            }
+        }
+        let scanner = onig.Scanner.new([id])
+        for i in 0..subjects.len() {
+            let line = subjects[i]
+            let starts: [u64; 2] = [0, line.floor_char_boundary(line.len() / 3)]
+            for start in starts {
+                // A fresh line id per search, so that nothing is answered from memory.
+                let line_id = i * 2 + (if start == 0 { 0u64 } else { 1u64 })
+                if scanner.find(mut pool, line, line_id, start, true, true, mut scratch, mut caps).is_none() { continue }
+                out.push_str("$p $i $start")
+                for c in caps {
+                    if c.lo == onig.NONE { out.push_str(" x") } else { out.push_str(" ${c.lo}-${c.hi}") }
+                }
+                out.push_byte('\n')
+            }
+        }
+        if out.len() > 1_000_000 {
+            std.sys.Stdio.write_out(out)?
+            out.clear()
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+}
