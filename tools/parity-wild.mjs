@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Byte parity on files outside the tuned corpus: published packages and toolchains found on this machine.
 //   node tools/parity-wild.mjs BIN [--per-lang 40] [--seed 1] [--lang a,b] [--jobs 4]
+//   node tools/parity-wild.mjs --list LANG COUNT SEED    prints the files it would pick
 // Expected output comes live from Shiki's Oniguruma engine with the time limit off. One child process per language.
 import fs from 'node:fs'
 import os from 'node:os'
@@ -54,7 +55,8 @@ async function child(bin, lang, count, seed) {
   console.log(JSON.stringify({ lang, files: files.length, bytes, failures }))
 }
 
-if (args[0] === '--child') { await child(args[1], args[2], Number(args[3]), Number(args[4])) }
+if (args[0] === '--list') { console.log(pick(args[1], Number(args[2]), Number(args[3])).join('\n')) }
+else if (args[0] === '--child') { await child(args[1], args[2], Number(args[3]), Number(args[4])) }
 else {
   const bin = path.resolve(args[0]), langs = opt('--lang', Object.keys(EXT).join(',')).split(',')
   const queue = [...langs]
