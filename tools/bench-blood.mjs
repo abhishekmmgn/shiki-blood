@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 
-const REF = process.env.SHIKI_REF ?? '/Users/abhishekmmgn/Projects/.scratch/shiki-blood/reference'
+const REF = process.env.SHIKI_REF ?? path.join(import.meta.dirname, '../reference')
 const [bin, ...rest] = process.argv.slice(2)
 const opt = (name) => { const i = rest.indexOf(name); return i < 0 ? null : rest[i + 1] }
 const langs = opt('--lang')?.split(',') ?? ['typescript', 'tsx', 'javascript', 'json', 'html', 'css', 'python', 'rust', 'go', 'shellscript']

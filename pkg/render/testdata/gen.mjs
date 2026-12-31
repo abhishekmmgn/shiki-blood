@@ -1,9 +1,8 @@
 // Writes cases.json from the reference Shiki build, for ../parity_tests.blood.
-// Run: . $W/reference/env.sh && node gen.mjs
+// Run: SHIKI_REF=... node gen.mjs
 import { writeFileSync, readFileSync, existsSync } from 'node:fs'
 
-const W = '/Users/abhishekmmgn/Projects/.scratch/shiki-blood'
-const R = `${W}/reference/shiki`
+const R = `${process.env.SHIKI_REF}/shiki`
 const shiki = await import(`${R}/packages/shiki/dist/index.mjs`)
 const { normalizeTheme } = await import(`${R}/packages/core/dist/index.mjs`)
 const { codeToANSIFromHighlighter } = await import(`${R}/packages/cli/dist/core.mjs`)
@@ -124,7 +123,7 @@ for (const [name, [code, lang]] of Object.entries(basic)) {
     inputs.push({ name, code, lang, theme })
 }
 // Real files from the shared corpus, small ones, for the two themes in scope.
-const corpus = `${W}/reference/corpus`
+const corpus = `${process.env.SHIKI_REF}/corpus`
 const extension = { css: 'css', go: 'go', html: 'html', javascript: 'js', json: 'json', python: 'py', rust: 'rs', shellscript: 'sh', tsx: 'tsx', typescript: 'ts' }
 for (const [lang, ext] of Object.entries(extension)) {
   for (const name of [`sample.${ext}`, `edge-unicode.${ext}`, `edge-crlf.${ext}`, `edge-tabs-blank-lines.${ext}`]) {

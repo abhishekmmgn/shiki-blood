@@ -5,7 +5,7 @@
 # Needs `blood` and `node` on PATH, and SHIKI_REF as for the other tools.
 set -eu
 out=$1
-ref=${SHIKI_REF:-/Users/abhishekmmgn/Projects/.scratch/shiki-blood/reference}
+ref=${SHIKI_REF:-reference}
 work=$(mktemp -d "${TMPDIR:-/tmp}/pgo.XXXXXX")
 mkdir -p "$out" "$work/raw"
 langs='typescript tsx javascript json html css python rust go shellscript'

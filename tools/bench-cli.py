@@ -5,7 +5,7 @@
 """
 import json, os, statistics, subprocess, sys, time
 
-REF = os.environ.get("SHIKI_REF", "/Users/abhishekmmgn/Projects/.scratch/shiki-blood/reference")
+REF = os.environ.get("SHIKI_REF", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../reference"))
 cli, warm, out = sys.argv[1:4]
 QUIET = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 RSS = "import resource,subprocess,sys; subprocess.run(sys.argv[1:],stdout=subprocess.DEVNULL,check=True); print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)"

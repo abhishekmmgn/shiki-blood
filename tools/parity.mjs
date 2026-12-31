@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 
-const REF = process.env.SHIKI_REF ?? '/Users/abhishekmmgn/Projects/.scratch/shiki-blood/reference'
+const REF = process.env.SHIKI_REF ?? path.join(import.meta.dirname, '../reference')
 const [bin, ...rest] = process.argv.slice(2)
 if (!bin) { console.error('usage: parity.mjs BIN [--lang a,b] [--theme t] [--format html|ansi]'); process.exit(2) }
 const flag = (name) => { const i = rest.indexOf(name); return i < 0 ? null : rest[i + 1].split(',') }

@@ -9,7 +9,7 @@ import path from 'node:path'
 import { execFile, execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-const REF = process.env.SHIKI_REF ?? '/Users/abhishekmmgn/Projects/.scratch/shiki-blood/reference'
+const REF = process.env.SHIKI_REF ?? path.join(import.meta.dirname, '../reference')
 const HOME = os.homedir()
 const args = process.argv.slice(2)
 const opt = (name, fallback) => { const i = args.indexOf(name); return i < 0 ? fallback : args[i + 1] }

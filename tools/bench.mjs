@@ -8,7 +8,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-const REF = process.env.SHIKI_REF ?? '/Users/abhishekmmgn/Projects/.scratch/shiki-blood/reference'
+const REF = process.env.SHIKI_REF ?? path.join(import.meta.dirname, '../reference')
 const LANGS = ['typescript', 'tsx', 'javascript', 'json', 'html', 'css', 'python', 'rust', 'go', 'shellscript']
 const ENGINES = ['oniguruma', 'javascript']
 const THEME = 'vitesse-dark'
