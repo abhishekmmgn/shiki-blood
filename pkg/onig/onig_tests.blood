@@ -192,3 +192,26 @@ test "a captured loop keeps its last round" {
     assert one("(?:([^{}]|\\{([^}])*})*)e", "ab{cd}xe") == "0: 0-8 6-7 4-5"
     assert one("(a|bc)*$", "") == "0: 0-0 x"
 }
+
+test "rewinding a pool drops only the later patterns" {
+    let pool: Pool = Pool.new()
+    let scratch = Scratch.new()
+    let caps = Vec.new<Span>()
+    let keep = pool.intern("[a-c]+(x)?") catch { BadPattern { at: _, why: _ } => return }
+    let s = Scanner.new([keep])
+    let m = pool.mark()
+    for round in 0..3 {
+        let id = pool.intern("(?i)end-$round|[x-z]") catch { BadPattern { at: _, why: _ } => return }
+        assert id == 1
+        let t = Scanner.new([id])
+        assert t.find(mut pool, "--END-$round", 10 + round, 0, true, true, mut scratch, mut caps) == .Some(0)
+        assert caps[0] == Span { lo: 2, hi: 7 }
+        assert (pool.intern("(") ?? NONE) == NONE
+        assert pool.len() == 2
+        pool.rewind(m)
+        assert pool.len() == 1
+        assert s.find(mut pool, "-abx", 20 + round, 0, true, true, mut scratch, mut caps) == .Some(0)
+        assert caps[1] == Span { lo: 3, hi: 4 }
+    }
+    assert (pool.intern("[a-c]+(x)?") ?? NONE) == keep
+}

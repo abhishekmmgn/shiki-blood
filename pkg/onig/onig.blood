@@ -40,6 +40,8 @@ pub struct Pool {
     /// Per pattern, sets of bytes of which each must occur on the line for a match.
     priv needs: Vec<[Bits; 3]>
     priv by_source: Map<str, u32>
+    /// The source of each pattern, by id.
+    priv sources: Vec<str>
     /// For each position on line `seen_id`, the ASCII bytes from there to its end.
     priv seen: Vec<Bits>
     priv seen_id: Option<u64>
@@ -88,24 +90,54 @@ pub fn Scratch.new() -> Scratch {
 
 /// A pool with no patterns.
 pub fn Pool.new() -> Pool {
-    Pool { code: code_new(), sets: sets_new(), patterns: Vec.new<Pattern>(), shapes: Vec.new<Shape>(), needs: Vec.new<[Bits; 3]>(), by_source: Map.new<str, u32>(), seen: Vec.new<Bits>(), seen_id: .None }
+    Pool { code: code_new(), sets: sets_new(), patterns: Vec.new<Pattern>(), shapes: Vec.new<Shape>(), needs: Vec.new<[Bits; 3]>(), by_source: Map.new<str, u32>(), sources: Vec.new<str>(), seen: Vec.new<Bits>(), seen_id: .None }
 }
 
 /// Compile `source`, or return the id it already has. Replace `\z` before calling; leave `\A` and `\G` in.
 pub fn Pool.intern(mut p: Pool, source: str) -> u32 fails { BadPattern } {
     if p.by_source.get_view_str(source) is .Some(id) { return id }
-    let insts = p.code.insts.len()
-    let text = p.code.text.len()
-    let tables = p.code.tables.len()
+    let before = p.mark()
     pool_add(mut p, source) catch {
         BadPattern { at, why } => {
             // Leave nothing of a refused pattern behind.
-            p.code.insts.truncate(insts)
-            p.code.text.truncate(text)
-            p.code.tables.truncate(tables)
+            p.rewind(before)
             fail BadPattern { at, why }
         }
     }
+}
+
+/// How full a pool was at some moment.
+@derive(Copy)
+pub struct Mark { priv patterns: u64, priv insts: u64, priv text: u64, priv tables: u64, priv sets: u64, priv items: u64 }
+
+/// How many patterns the pool holds.
+pub fn Pool.len(p: Pool) -> u64 { p.patterns.len() }
+
+/// Remember how full the pool is, to go back there with `rewind`.
+pub fn Pool.mark(p: Pool) -> Mark {
+    Mark {
+        patterns: p.patterns.len()
+        insts: p.code.insts.len()
+        text: p.code.text.len()
+        tables: p.code.tables.len()
+        sets: p.sets.all.len()
+        items: p.sets.items.len()
+    }
+}
+
+/// Drop every pattern added since `m` was taken from this pool. Their ids become invalid and are given out again, so
+/// also drop every `Scanner` that holds one of them. Patterns and scanners from before stay as they are.
+pub fn Pool.rewind(mut p: Pool, m: Mark) {
+    for id in m.patterns..p.sources.len() { p.by_source.remove(p.sources[id]) }
+    p.sources.truncate(m.patterns)
+    p.patterns.truncate(m.patterns)
+    p.shapes.truncate(m.patterns)
+    p.needs.truncate(m.patterns)
+    p.code.insts.truncate(m.insts)
+    p.code.text.truncate(m.text)
+    p.code.tables.truncate(m.tables)
+    p.sets.all.truncate(m.sets)
+    p.sets.items.truncate(m.items)
 }
 
 priv fn pool_add(mut p: Pool, source: str) -> u32 fails { BadPattern } {
@@ -135,6 +167,7 @@ priv fn pool_add(mut p: Pool, source: str) -> u32 fails { BadPattern } {
     })
     let id = (p.patterns.len() - 1).to_u32()
     p.by_source.insert(source.clone(), id)
+    p.sources.push(source.clone())
     id
 }
 
