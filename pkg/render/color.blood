@@ -1,0 +1,142 @@
+namespace render
+
+/// Shiki CLI's `hexApplyAlpha`: blends a `#rgb[a]` or `#rrggbb[aa]` color with black (dark themes)
+/// or white. The result is not always six hex digits: a blended channel can be a fraction, which
+/// is written the way JavaScript's `toString(16)` writes it.
+pub fn hex_apply_alpha(color: str, dark: bool) -> str {
+    let hex = normalize_hex(color)
+    let r = parse_channel(hex, 0)
+    let g = parse_channel(hex, 2)
+    let b = parse_channel(hex, 4)
+    let a = parse_channel(hex, 6) / 255.0
+    let out = ""
+    for channel in [r, g, b] {
+        let blended = if dark { channel * a } else { channel * a + 255.0 * (1.0 - a) }
+        let text = js_to_hex(blended)
+        if text.len() == 1 { out.push("0") }
+        out.push(text)
+    }
+    out
+}
+
+priv fn normalize_hex(color: str) -> str {
+    let hex = color.clone()
+    let bytes: [u8] = color
+    let hash = std.bytes.find_byte(bytes, 0, bytes.len(), '#')
+    if hash < bytes.len() {
+        let head: view str = color[..hash]
+        let tail: view str = color[hash + 1..]
+        hex = "$head$tail"
+    }
+    if hex.len() == 3 || hex.len() == 4 {
+        let doubled = std.bytes.Bytes.new()
+        let short: [u8] = hex
+        for b in short {
+            doubled.push_byte(b)
+            doubled.push_byte(b)
+        }
+        hex = std.text.from_utf8_lossy(doubled.view_of())
+    }
+    if hex.len() == 6 { hex.push("ff") }
+    std.text.ascii_lower_str(hex)
+}
+
+// `Number.parseInt(hex.slice(at, at + 2), 16)`: an optional space or sign, then the leading
+// digits, or NaN when there are none.
+priv fn parse_channel(hex: str, at: u64) -> f64 {
+    let bytes: [u8] = hex
+    let end = std.num.min<u64>(at + 2, bytes.len())
+    let i = at
+    while i < end && (bytes[i] == ' ' || (bytes[i] >= 9 && bytes[i] <= 13)) { i += 1 }
+    let negative = i < end && bytes[i] == '-'
+    if i < end && (bytes[i] == '-' || bytes[i] == '+') { i += 1 }
+    // A `0x` prefix with nothing after it is no number.
+    if i + 1 < end && bytes[i] == '0' && (bytes[i + 1] == 'x' || bytes[i + 1] == 'X') {
+        return std.f64.NAN
+    }
+    let value: u64 = 0
+    let digits: u64 = 0
+    while i < end {
+        let .Some(digit) = hex_value(bytes[i]) else { break }
+        value = value * 16 + digit
+        digits += 1
+        i += 1
+    }
+    if digits == 0 { return std.f64.NAN }
+    let number = value.to_f64()
+    if negative { -number } else { number }
+}
+
+priv fn hex_value(b: u8) -> Option<u64> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u64()) }
+    if b >= 'a' && b <= 'f' { return .Some((b - 'a').to_u64() + 10) }
+    if b >= 'A' && b <= 'F' { return .Some((b - 'A').to_u64() + 10) }
+    .None
+}
+
+priv fn hex_digit(value: u64) -> u8 {
+    if value < 10 { '0' + value.to_u8() } else { 'a' + (value - 10).to_u8() }
+}
+
+/// `x.toString(16)` for NaN or a number of magnitude below `2^53`, after V8's
+/// `DoubleToRadixCString`.
+pub fn js_to_hex(x: f64) -> str {
+    if x != x { return "NaN" }
+    if x < 0.0 { return "-${positive_to_hex(-x)}" }
+    positive_to_hex(x)
+}
+
+priv fn positive_to_hex(x: f64) -> str {
+    let integer = std.f64.floor(x)
+    let fraction = x - integer
+    // Digits stop at the precision of the input: half the gap to the next double.
+    let delta = 0.5 * (std.f64.from_bits(std.f64.to_bits(x) + 1u64) - x)
+    let smallest = std.f64.from_bits(1u64)
+    if delta < smallest { delta = smallest }
+    let digits: Vec<u64> = []
+    if fraction >= delta {
+        loop {
+            fraction = fraction * 16.0
+            delta = delta * 16.0
+            let digit = std.f64.floor(fraction)
+            fraction = fraction - digit
+            digits.push(small_u64(digit))
+            let odd = (small_u64(digit) & 1) != 0
+            if (fraction > 0.5 || (fraction == 0.5 && odd)) && fraction + delta > 1.0 {
+                if round_up(mut digits) { integer = integer + 1.0 }
+                break
+            }
+            if fraction < delta { break }
+        }
+    }
+    let out = std.text.fmt_hex_u64(small_u64(integer), 1)
+    if digits.len() > 0 {
+        let tail = std.bytes.Bytes.new()
+        tail.push_byte('.')
+        for d in digits { tail.push_byte(hex_digit(d)) }
+        out.push(std.text.from_utf8_lossy(tail.view_of()))
+    }
+    out
+}
+
+// Rounds the last digit up, dropping digits that overflow. True when the carry reaches the integer.
+priv fn round_up(mut digits: Vec<u64>) -> bool {
+    loop {
+        let last = (try digits.pop()).ok()
+        let .Some(d) = last else { break true }
+        if d + 1 < 16 {
+            digits.push(d + 1)
+            break false
+        }
+    }
+}
+
+// A whole, non-negative double as an integer.
+priv fn small_u64(x: f64) -> u64 {
+    let bits = std.f64.to_bits(x)
+    let exponent = (bits >> 52u32) & 2047u64
+    if exponent < 1023 { return 0 }
+    let mantissa = (bits & 4503599627370495u64) | 4503599627370496u64
+    let power = exponent - 1023
+    mantissa >> (52u64 - power).to_u32()
+}

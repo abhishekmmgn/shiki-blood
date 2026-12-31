@@ -1,0 +1,151 @@
+namespace render
+
+/// The escape sequences for a theme and its color map, built once and reused.
+pub struct AnsiStyles {
+    // At `color_index * 16 + font_style`.
+    priv styles: Vec<AnsiStyle>
+    priv colors: u64
+}
+
+priv struct AnsiStyle {
+    open: std.bytes.Bytes
+    close: std.bytes.Bytes
+    // The color's own opening sequence, `""` without a color.
+    color: str
+    font_style: u32
+}
+
+/// Builds the sequences the Shiki CLI emits through `ansis` at color level 3.
+pub fn AnsiStyles.new(theme: Theme, colors: [str]) -> AnsiStyles {
+    let count = std.num.max<u64>(colors.len(), 1)
+    let styles: Vec<AnsiStyle> = Vec.with_capacity<AnsiStyle>(count * 16)
+    for c in 0..count {
+        let color = theme.token_color(colors, c)
+        if color == "" { color = theme.fg.clone() }
+        let sequence = if color == "" { "" } else { color_open(color, theme.dark) }
+        for font_style in 0..16u64 {
+            styles.push(make_style(sequence, font_style.to_u32()))
+        }
+    }
+    AnsiStyles { styles, colors: count }
+}
+
+/// Appends `tokensToANSI`'s output for tokenized lines: every line ends with `\n`.
+pub fn write_ansi(mut out: std.bytes.Bytes, src: [u8], lines: [Line], styles: AnsiStyles) {
+    // The next escape byte in the source, which `ansis` would rewrite.
+    let escape = std.bytes.find_byte(src, 0, src.len(), 27)
+    for line in lines {
+        let start = line.lo.to_u64()
+        let length = line.hi.to_u64() - start
+        for token in line.tokens {
+            if token.hi <= token.lo { continue }
+            let lo = start + std.num.min<u64>(token.lo.to_u64(), length)
+            let hi = start + std.num.min<u64>(token.hi.to_u64(), length)
+            let color = token.foreground().to_u64()
+            let color_index = if color < styles.colors { color } else { 0 }
+            let at = color_index * 16 + token.font_style().to_u64()
+            write_token(mut out, src, lo, hi, styles.styles[at], mut escape)
+        }
+        out.push_byte('\n')
+    }
+}
+
+/// Appends the ANSI output for a plain-text language: each line in the theme's foreground.
+/// Any tokens in `lines` are ignored. `styles` may be built with an empty color map.
+pub fn write_plain_ansi(mut out: std.bytes.Bytes, src: [u8], lines: [Line], styles: AnsiStyles) {
+    let escape = std.bytes.find_byte(src, 0, src.len(), 27)
+    for line in lines {
+        let lo = line.lo.to_u64()
+        let hi = line.hi.to_u64()
+        if lo < hi {
+            // Index 0 holds the theme's foreground with no font style.
+            write_token(mut out, src, lo, hi, styles.styles[0], mut escape)
+        }
+        out.push_byte('\n')
+    }
+}
+
+priv fn write_token(
+    mut out: std.bytes.Bytes,
+    src: [u8],
+    lo: u64,
+    hi: u64,
+    style: AnsiStyle,
+    mut escape: u64,
+) {
+    out.push_bytes(style.open.view_of())
+    if escape < lo {
+        escape = std.bytes.find_byte(src, lo, src.len(), 27)
+    }
+    if escape < hi {
+        push_escaped(mut out, src[lo..hi], style)
+    } else {
+        out.push_bytes(src[lo..hi])
+    }
+    out.push_bytes(style.close.view_of())
+}
+
+// `ansis` reopens a style after any of its closing sequences found inside the text.
+priv fn push_escaped(mut out: std.bytes.Bytes, content: [u8], style: AnsiStyle) {
+    let text = std.text.from_utf8_lossy(content)
+    if style.color.len() > 0 { text = text.replace("\x1b[39m", style.color) }
+    if (style.font_style & 2u32) != 0u32 { text = text.replace("\x1b[22m", "\x1b[1m") }
+    if (style.font_style & 1u32) != 0u32 { text = text.replace("\x1b[23m", "\x1b[3m") }
+    if (style.font_style & 4u32) != 0u32 { text = text.replace("\x1b[24m", "\x1b[4m") }
+    if (style.font_style & 8u32) != 0u32 { text = text.replace("\x1b[29m", "\x1b[9m") }
+    out.push_str(text)
+}
+
+// Styles wrap from the inside out: color, bold, italic, underline, strikethrough.
+priv fn make_style(color: str, font_style: u32) -> AnsiStyle {
+    let open = std.bytes.Bytes.new()
+    let close = std.bytes.Bytes.new()
+    if (font_style & 8u32) != 0u32 { open.push_str("\x1b[9m") }
+    if (font_style & 4u32) != 0u32 { open.push_str("\x1b[4m") }
+    if (font_style & 1u32) != 0u32 { open.push_str("\x1b[3m") }
+    if (font_style & 2u32) != 0u32 { open.push_str("\x1b[1m") }
+    open.push_str(color)
+    if color.len() > 0 { close.push_str("\x1b[39m") }
+    if (font_style & 2u32) != 0u32 { close.push_str("\x1b[22m") }
+    if (font_style & 1u32) != 0u32 { close.push_str("\x1b[23m") }
+    if (font_style & 4u32) != 0u32 { close.push_str("\x1b[24m") }
+    if (font_style & 8u32) != 0u32 { close.push_str("\x1b[29m") }
+    AnsiStyle { open, close, color: color.clone(), font_style }
+}
+
+priv fn color_open(color: str, dark: bool) -> str {
+    let rgb = ansis_rgb(hex_apply_alpha(color, dark))
+    "\x1b[38;2;${(rgb >> 16u32) & 255u64};${(rgb >> 8u32) & 255u64};${rgb & 255u64}m"
+}
+
+// `ansis` reads the first run of 3 to 6 hex digits; any length but 3 or 6 is black.
+priv fn ansis_rgb(hex: str) -> u64 {
+    let bytes: [u8] = hex
+    let start: u64 = 0
+    let run: u64 = 0
+    let i: u64 = 0
+    while i < bytes.len() && run < 6 {
+        if is_hex(bytes[i]) {
+            if run == 0 { start = i }
+            run += 1
+        } else if run >= 3 {
+            break
+        } else {
+            run = 0
+        }
+        i += 1
+    }
+    if run != 3 && run != 6 { return 0 }
+    let value: u64 = 0
+    for k in start..start + run {
+        let b = bytes[k]
+        let digit = if b <= '9' { (b - '0').to_u64() } else { ((b | 32) - 'a').to_u64() + 10 }
+        value = value * 16 + digit
+        if run == 3 { value = value * 16 + digit }
+    }
+    value
+}
+
+priv fn is_hex(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
