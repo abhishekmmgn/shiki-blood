@@ -74,3 +74,46 @@ test "refuses what it cannot compile" {
     assert one("(a", "a") == "bad"
     assert one("*a", "a") == "bad"
 }
+
+test "case is folded on the whole class, after its parts" {
+    assert one("(?i)[\\w&&[^b]]", "b") == "0: 0-1"
+    assert one("(?i)[^b]", "B") == "none"
+    assert one("(?i)[a&&[A]]", "a") == "none"
+    assert one("(?i)[^\\Wb]", "B") == "none"
+    assert one("(?i)[[:upper:]]", "a") == "0: 0-1"
+    assert one("(?i)\\p{upper}", "a") == "none"
+}
+
+test "an atomic group does not give way to what follows" {
+    assert one("\\A(?>b?)[^a]", "b") == "none"
+    assert one("(?>a|ab)c", "abc") == "none"
+    assert one("a?+a", "a") == "none"
+}
+
+test "matches start between characters, also on lines without ASCII" {
+    assert one(".", "éé") == "0: 0-2"
+    assert one("([^\\n])$", "é😀") == "0: 2-6 2-6"
+    assert one("$", "") == "0: 0-0"
+}
+
+test "a remembered answer is given again only where it still holds" {
+    let pool: Pool = Pool.new()
+    let id = pool.intern("\\Gb|c") catch { BadPattern { at: _, why: _ } => return }
+    let s = Scanner.new([id])
+    let scratch = Scratch.new()
+    let caps = Vec.new<Span>()
+    s.find(mut pool, "abc", 1, 0, true, true, mut scratch, mut caps)
+    assert caps[0] == Span { lo: 2, hi: 3 }
+    s.find(mut pool, "abc", 1, 1, true, true, mut scratch, mut caps)
+    assert caps[0] == Span { lo: 1, hi: 2 }
+    s.find(mut pool, "abc", 1, 1, true, false, mut scratch, mut caps)
+    assert caps[0] == Span { lo: 2, hi: 3 }
+    assert s.find(mut pool, "abb", 2, 1, true, false, mut scratch, mut caps).is_none()
+    assert s.find(mut pool, "abb", 2, 2, true, false, mut scratch, mut caps).is_none()
+}
+
+test "many alternatives keep their order" {
+    assert one("a|ab|abc|b|c", "abc") == "0: 0-1"
+    assert one("(?:a|ab|abc|b)$", "abc") == "0: 0-3"
+    assert one("(?:x|y||z|w)b", "zb") == "0: 0-2"
+}

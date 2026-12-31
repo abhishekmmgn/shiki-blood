@@ -6,7 +6,7 @@ const CHOICE: u32 = 0 // go on at `pc` from `pos`
 const RESTORE: u32 = 1 // put `pos` back into slot `pc`
 const MARK: u32 = 2 // a look or atomic group started at `pos`
 const NEG_MARK: u32 = 3 // same, and if its body fails go on at `pc`
-const GREEDY_RUN: u32 = 4 // a run ending at `pos` that can shrink to `more`
+const GREEDY_RUN: u32 = 4 // the run at `pc` ends at `pos` and can shrink to `more`
 const LAZY_RUN: u32 = 5 // the run at `pc` stopped at `pos` after `more` characters
 const BACK: u32 = 6 // a lookbehind that can step back `more` characters further
 
@@ -42,6 +42,16 @@ priv fn step(sets: Sets, line: [u8], set: u32, pos: u64) -> u64 {
     if b < 0x80 { return if has_ascii(sets.all[set.to_u64()], b) { 1 } else { 0 } }
     let s = scalar_at(line, pos)
     if has_wide(sets, set, s.0) { s.1 } else { 0 }
+}
+
+/// Whether `text[off..off + n]` is what `line` has at `pos`.
+@inline
+priv fn text_at(text: Vec<u8>, off: u64, n: u64, line: [u8], pos: u64) -> bool {
+    if pos + n > line.len() { return false }
+    for i in 0..n {
+        if line[pos + i] != text[off + i] { return false }
+    }
+    true
 }
 
 priv fn word_at(line: [u8], pos: u64) -> bool {
@@ -148,23 +158,12 @@ priv fn run(p: Pool, line: [u8], entry: u32, at: u64, sub: Subject, mut s: Scrat
     s.calls.clear()
     while true {
         let ok = true
-        match p.code[pc.to_u64()] {
+        match p.code.insts[pc.to_u64()] {
             Inst.Match => { return .Some(pos) }
             Inst.Text { off, len } => {
-                let n = len.to_u64()
-                let o = off.to_u64()
-                if pos + n > line.len() {
-                    ok = false
-                } else {
-                    for i in 0..n {
-                        if line[pos + i] != p.text[o + i] {
-                            ok = false
-                            break
-                        }
-                    }
-                    pos += n
-                    pc += 1
-                }
+                ok = text_at(p.code.text, off.to_u64(), len.to_u64(), line, pos)
+                pos += len.to_u64()
+                pc += 1
             }
             Inst.One { set } => {
                 let n = step(p.sets, line, set, pos)
@@ -172,29 +171,59 @@ priv fn run(p: Pool, line: [u8], entry: u32, at: u64, sub: Subject, mut s: Scrat
                 pos += n
                 pc += 1
             }
-            Inst.Run { set, min, max, mode } => {
+            Inst.Run { set, min, max, mode, then } => {
                 let count: u32 = 0
                 let floor = pos
-                let want = if mode == LAZY { min } else { max }
-                while count < want {
-                    let n = step(p.sets, line, set, pos)
+                let low = min.to_u32()
+                let high = if max == NO_LIMIT { INF } else { max.to_u32() }
+                let want = if mode == LAZY { low } else { high }
+                let bits = p.sets.all[set.to_u64()]
+                while count < want && pos < line.len() {
+                    let b = line[pos]
+                    let n = if b < 0x80 { if has_ascii(bits, b) { 1u64 } else { 0u64 } } else { step(p.sets, line, set, pos) }
                     if n == 0 { break }
                     pos += n
                     count += 1
-                    if count == min { floor = pos }
+                    if count == low { floor = pos }
                 }
-                if count < min {
+                if count < low {
                     ok = false
                 } else if mode == LAZY {
-                    if count < max { push(mut s, LAZY_RUN, pc, pos, count) }
+                    ok = lengthen(p, line, mut s, pc, mut pos, count)
                 } else if mode == GREEDY && pos > floor {
-                    push(mut s, GREEDY_RUN, pc + 1, pos, floor.to_u32())
+                    ok = shorten(p, line, mut s, pc, mut pos, floor, then)
                 }
                 pc += 1
             }
-            Inst.Split { next, other } => {
-                push(mut s, CHOICE, other, pos, 0)
-                pc = next
+            Inst.Split { next, other, a, b } => {
+                if a != ANY_NEXT && !first_at(p.code.guards[a.to_u64()], line, pos) {
+                    pc = other
+                } else {
+                    if b == ANY_NEXT || first_at(p.code.guards[b.to_u64()], line, pos) { push(mut s, CHOICE, other, pos, 0) }
+                    pc = next
+                }
+            }
+            Inst.Switch { table } => {
+                let k = if pos >= line.len() { 129u64 } else if line[pos] < 0x80 { line[pos].to_u64() } else { 128u64 }
+                pc = p.code.tables[table.to_u64() + k]
+            }
+            Inst.Fail => { ok = false }
+            Inst.BehindSet { set, neg } => {
+                ok = (pos > 0 && step(p.sets, line, set, char_before(line, pos)) > 0) != neg
+                pc += 1
+            }
+            Inst.AheadSet { set, neg } => {
+                ok = (step(p.sets, line, set, pos) > 0) != neg
+                pc += 1
+            }
+            Inst.BehindText { off, len, neg } => {
+                let n = len.to_u64()
+                ok = (pos >= n && text_at(p.code.text, off.to_u64(), n, line, pos - n)) != neg
+                pc += 1
+            }
+            Inst.AheadText { off, len, neg } => {
+                ok = text_at(p.code.text, off.to_u64(), len.to_u64(), line, pos) != neg
+                pc += 1
             }
             Inst.Jump { to } => { pc = to }
             Inst.Save { slot } => {
@@ -204,7 +233,7 @@ priv fn run(p: Pool, line: [u8], entry: u32, at: u64, sub: Subject, mut s: Scrat
             Inst.Progress { slot, exit } => {
                 pc = if s.slots[slot.to_u64()] == pos.to_u32() { exit } else { pc + 1 }
             }
-            Inst.Mark => {
+            Inst.Mark { after: _ } => {
                 push(mut s, MARK, 0, pos, 0)
                 pc += 1
             }
@@ -290,11 +319,13 @@ priv fn retreat(p: Pool, line: [u8], mut s: Scratch, mut pc: u32, mut pos: u64) 
             return true
         }
         if f.kind == GREEDY_RUN {
-            let shorter = char_before(line, f.pos.to_u64())
-            if shorter > f.more.to_u64() { s.stack[top] = Frame { pos: shorter.to_u32(), ..f } } else { s.stack.truncate(top) }
-            pc = f.pc
-            pos = shorter
-            return true
+            s.stack.truncate(top)
+            pos = char_before(line, f.pos.to_u64())
+            if p.code.insts[f.pc.to_u64()] is .Run { set: _, min: _, max: _, mode: _, then } && shorten(p, line, mut s, f.pc, mut pos, f.more.to_u64(), then) {
+                pc = f.pc + 1
+                return true
+            }
+            continue
         }
         if f.kind == BACK {
             let earlier = char_before(line, f.pos.to_u64())
@@ -306,15 +337,43 @@ priv fn retreat(p: Pool, line: [u8], mut s: Scratch, mut pc: u32, mut pos: u64) 
         }
         // LAZY_RUN: take one more character.
         s.stack.truncate(top)
-        if p.code[f.pc.to_u64()] is .Run { set, min: _, max, mode: _ } {
+        if p.code.insts[f.pc.to_u64()] is .Run { set, min: _, max: _, mode: _, then: _ } {
             let n = step(p.sets, line, set, f.pos.to_u64())
-            if n > 0 {
-                pos = f.pos.to_u64() + n
-                if f.more + 1 < max { push(mut s, LAZY_RUN, f.pc, pos, f.more + 1) }
+            pos = f.pos.to_u64() + n
+            if n > 0 && lengthen(p, line, mut s, f.pc, mut pos, f.more + 1) {
                 pc = f.pc + 1
                 return true
             }
         }
     }
     false
+}
+
+/// End a greedy run at the last place from `pos` back to `floor` where the code after it can go on.
+priv fn shorten(p: Pool, line: [u8], mut s: Scratch, pc: u32, mut pos: u64, floor: u64, then: u16) -> bool {
+    if then != ANY_NEXT {
+        let next = p.code.guards[then.to_u64()]
+        while !first_at(next, line, pos) {
+            if pos <= floor { return false }
+            pos = char_before(line, pos)
+        }
+    }
+    if pos > floor { push(mut s, GREEDY_RUN, pc, pos, floor.to_u32()) }
+    true
+}
+
+/// End a lazy run of `count` characters at the first place from `pos` on where the code after it can go on.
+priv fn lengthen(p: Pool, line: [u8], mut s: Scratch, pc: u32, mut pos: u64, count: u32) -> bool {
+    if p.code.insts[pc.to_u64()] is .Run { set, min: _, max, mode: _, then } {
+        let next = p.code.guards[then.to_u64()]
+        let done = count
+        while !first_at(next, line, pos) {
+            let n = if max != NO_LIMIT && done >= max.to_u32() { 0u64 } else { step(p.sets, line, set, pos) }
+            if n == 0 { return false }
+            pos += n
+            done += 1
+        }
+        if max == NO_LIMIT || done < max.to_u32() { push(mut s, LAZY_RUN, pc, pos, done) }
+    }
+    true
 }
