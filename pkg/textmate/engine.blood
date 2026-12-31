@@ -15,11 +15,14 @@ pub struct OnigMatcher {
     priv pool: onig.Pool
     priv scratch: onig.Scratch
     priv scanners: Vec<onig.Scanner>
+    priv empty: onig.Mark
 }
 
 /// A matcher with nothing compiled.
 pub fn OnigMatcher.new() -> OnigMatcher {
-    OnigMatcher { pool: onig.Pool.new(), scratch: onig.Scratch.new(), scanners: [] }
+    let pool = onig.Pool.new()
+    let empty = pool.mark()
+    OnigMatcher { pool, scratch: onig.Scratch.new(), scanners: [], empty }
 }
 
 impl Matcher for OnigMatcher {
@@ -36,10 +39,9 @@ impl Matcher for OnigMatcher {
         m.scanners[scanner].find(mut m.pool, line, line_id, start, allow_a, allow_g, mut m.scratch, mut caps)
     }
 
-    // `onig.Pool` cannot drop single patterns, so everything goes.
+    // Patterns are compiled as lines need them, so those made from captured text are mixed with the grammars' own.
     fn reset(mut m: OnigMatcher) {
-        m.pool = onig.Pool.new()
-        m.scratch = onig.Scratch.new()
-        m.scanners = []
+        m.pool.rewind(m.empty)
+        m.scanners.clear()
     }
 }

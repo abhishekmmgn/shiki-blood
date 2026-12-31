@@ -137,3 +137,18 @@ test "trim keeps memory bounded over many files" {
     r.trim()
     assert render(mut r, grammar, lines("<<end0 a", "end0 a"))? == first
 }
+
+test "the real matcher gives the same tokens after a trim" {
+    let r = Registry.new("#000000", "#ffffff", [])
+    r.add_grammar(r##"{"scopeName":"s","patterns":[{"begin":"<<(\\w+)","end":"\\1","name":"m","patterns":[{"match":"a"}]}]}"##)?
+    let grammar = r.grammar("s") ?? 99u64
+    let tokens: Vec<LineToken> = []
+    let _ = r.tokenize_line(grammar, "<<one a one a", State.initial(), mut tokens)?
+    let first = tokens.clone()
+    r.trim()
+    let _ = r.tokenize_line(grammar, "<<two a two a", State.initial(), mut tokens)?
+    r.trim()
+    let _ = r.tokenize_line(grammar, "<<one a one a", State.initial(), mut tokens)?
+    assert tokens.len() == first.len()
+    for i in 0..tokens.len() { assert tokens[i] == first[i] }
+}
