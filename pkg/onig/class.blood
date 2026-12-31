@@ -1,0 +1,211 @@
+/// Character sets: a bitmap for ASCII and a short list of ranges and Unicode tables for the rest.
+namespace onig
+
+@derive(Copy, Eq)
+priv enum Table { Word, Digit, Space, Alpha, Alnum, Upper, Lower, Punct }
+
+@derive(Copy)
+priv enum Item {
+    Range { lo: u32, hi: u32 }
+    In { table: Table }
+    NotIn { table: Table }
+    Sub { set: u32 }
+}
+
+/// How characters above U+007F are decided.
+const WIDE_LOOK: u8 = 0
+const WIDE_ALL: u8 = 1
+const WIDE_NONE: u8 = 2
+
+/// A character set. `lo`/`hi` are the final answer for ASCII, with `neg` and `both` already applied.
+@derive(Copy)
+priv struct Set {
+    lo: u64
+    hi: u64
+    wide: u8
+    neg: bool
+    /// Set that must also contain the character (`&&`), or `NONE`.
+    both: u32
+    off: u32
+    len: u32
+}
+
+priv struct Sets { all: Vec<Set>, items: Vec<Item>, by_source: Map<str, u32> }
+
+/// Ids of the two sets every pool starts with.
+const NOT_NEWLINE: u32 = 0
+const ANYTHING: u32 = 1
+
+priv fn sets_new() -> Sets {
+    let s = Sets { all: Vec.new<Set>(), items: Vec.new<Item>(), by_source: Map.new<str, u32>() }
+    s.all.push(Set { lo: ~(1u64 << 10), hi: ~0u64, wide: WIDE_ALL, neg: false, both: NONE, off: 0, len: 0 })
+    s.all.push(Set { lo: ~0u64, hi: ~0u64, wide: WIDE_ALL, neg: false, both: NONE, off: 0, len: 0 })
+    s
+}
+
+priv fn table_has(t: [u32], c: u32) -> bool {
+    let lo: u64 = 0
+    let hi = t.len() / 2
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if t[mid * 2 + 1] < c { lo = mid + 1 } else { hi = mid }
+    }
+    lo * 2 < t.len() && t[lo * 2] <= c
+}
+
+/// Whether a character above U+007F is in a Unicode class.
+priv fn in_table(t: Table, c: u32) -> bool {
+    match t {
+        Table.Word => table_has(WORD_TABLE, c)
+        Table.Digit => table_has(DIGIT_TABLE, c)
+        Table.Space => table_has(SPACE_TABLE, c)
+        Table.Alpha => table_has(ALPHA_TABLE, c)
+        Table.Alnum => table_has(ALNUM_TABLE, c)
+        Table.Upper => table_has(UPPER_TABLE, c)
+        Table.Lower => table_has(LOWER_TABLE, c)
+        Table.Punct => table_has(PUNCT_TABLE, c)
+    }
+}
+
+const DIGIT_LO: u64 = 0x03FF_0000_0000_0000u64
+const UPPER_HI: u64 = 0x0000_0000_07FF_FFFEu64
+const LOWER_HI: u64 = 0x07FF_FFFE_0000_0000u64
+const UNDERSCORE_HI: u64 = 0x0000_0000_8000_0000u64
+
+@derive(Copy)
+priv struct Bits { lo: u64, hi: u64 }
+
+/// The ASCII members of a class.
+priv fn ascii_of(t: Table) -> Bits {
+    match t {
+        Table.Word => Bits { lo: DIGIT_LO, hi: UPPER_HI | LOWER_HI | UNDERSCORE_HI }
+        Table.Digit => Bits { lo: DIGIT_LO, hi: 0 }
+        Table.Space => Bits { lo: 0x0000_0001_0000_3E00u64, hi: 0 }
+        Table.Alpha => Bits { lo: 0, hi: UPPER_HI | LOWER_HI }
+        Table.Alnum => Bits { lo: DIGIT_LO, hi: UPPER_HI | LOWER_HI }
+        Table.Upper => Bits { lo: 0, hi: UPPER_HI }
+        Table.Lower => Bits { lo: 0, hi: LOWER_HI }
+        // ! " # % & ' ( ) * , - . / : ; ? @ [ \ ] _ { }, as Oniguruma has it: no $ + < = > ^ ` | ~.
+        Table.Punct => Bits { lo: 0x8C00_F7EE_0000_0000u64, hi: 0x2800_0000_B800_0001u64 }
+    }
+}
+
+@inline
+priv fn has_ascii(s: Set, b: u8) -> bool {
+    if b < 64 { (s.lo >> b) & 1 == 1 } else { (s.hi >> (b - 64)) & 1 == 1 }
+}
+
+/// Whether a character above U+007F is in set `id`.
+priv fn has_wide(s: Sets, id: u32, c: u32) -> bool {
+    let set = s.all[id.to_u64()]
+    if set.wide == WIDE_ALL { return true }
+    if set.wide == WIDE_NONE { return false }
+    let hit = for i in set.off.to_u64()..(set.off + set.len).to_u64() {
+        let here = match s.items[i] {
+            Item.Range { lo, hi } => lo <= c && c <= hi
+            Item.In { table } => in_table(table, c)
+            Item.NotIn { table } => !in_table(table, c)
+            Item.Sub { set: sub } => has_wide(s, sub, c)
+        }
+        if here { break true }
+    } else {
+        false
+    }
+    if hit && set.both != NONE { hit = has_wide(s, set.both, c) }
+    hit != set.neg
+}
+
+/// A set under construction.
+priv struct Draft { lo: u64, hi: u64, items: Vec<Item>, fold: bool }
+
+priv fn draft_new(fold: bool) -> Draft { Draft { lo: 0, hi: 0, items: Vec.new<Item>(), fold } }
+
+priv fn draft_bit(mut d: Draft, c: u32) {
+    if c < 64 { d.lo |= 1u64 << c } else { d.hi |= 1u64 << (c - 64) }
+}
+
+/// Add `lo..=hi`, plus the other case of each letter when the draft ignores case.
+priv fn draft_range(mut d: Draft, lo: u32, hi: u32) {
+    let c = lo
+    while c <= hi && c < 128 {
+        draft_bit(mut d, c)
+        if d.fold && c < 128 {
+            let low = c | 32
+            if low >= 97 && low <= 122 {
+                draft_bit(mut d, c ^ 32)
+                // The two characters outside ASCII that fold into it: long s and the Kelvin sign.
+                if low == 115 { d.items.push(Item.Range { lo: 0x17F, hi: 0x17F }) }
+                if low == 107 { d.items.push(Item.Range { lo: 0x212A, hi: 0x212A }) }
+            }
+        }
+        c += 1
+    }
+    if hi < 128 { return }
+    d.items.push(Item.Range { lo: std.num.max(lo, 128u32), hi })
+    if !d.fold { return }
+    if lo <= 0x17F && hi >= 0x17F {
+        draft_bit(mut d, 83)
+        draft_bit(mut d, 115)
+    }
+    if lo <= 0x212A && hi >= 0x212A {
+        draft_bit(mut d, 75)
+        draft_bit(mut d, 107)
+    }
+    if lo == hi {
+        let other = other_case(lo)
+        if other != lo { d.items.push(Item.Range { lo: other, hi: other }) }
+    }
+}
+
+/// The other case of a letter above U+007F in the regular Latin, Greek and Cyrillic blocks; else `c`.
+priv fn other_case(c: u32) -> u32 {
+    if c >= 0xC0 && c <= 0xDE && c != 0xD7 { return c + 32 }
+    if c >= 0xE0 && c <= 0xFE && c != 0xF7 { return c - 32 }
+    if c >= 0x391 && c <= 0x3A9 && c != 0x3A2 { return c + 32 }
+    if c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2 { return c - 32 }
+    if c >= 0x410 && c <= 0x42F { return c + 32 }
+    if c >= 0x430 && c <= 0x44F { return c - 32 }
+    if c >= 0x400 && c <= 0x40F { return c + 80 }
+    if c >= 0x450 && c <= 0x45F { return c - 80 }
+    c
+}
+
+priv fn draft_table(mut d: Draft, t: Table, neg: bool) {
+    let a = ascii_of(t)
+    if neg {
+        d.lo |= ~a.lo
+        d.hi |= ~a.hi
+        d.items.push(Item.NotIn { table: t })
+    } else {
+        d.lo |= a.lo
+        d.hi |= a.hi
+        d.items.push(Item.In { table: t })
+    }
+}
+
+priv fn draft_sub(mut d: Draft, s: Sets, id: u32) {
+    let sub = s.all[id.to_u64()]
+    d.lo |= sub.lo
+    d.hi |= sub.hi
+    d.items.push(Item.Sub { set: id })
+}
+
+/// Store a finished draft. `both` is a set to intersect with, or `NONE`.
+priv fn sets_add(mut s: Sets, d: Draft, neg: bool, both: u32) -> u32 {
+    let lo = d.lo
+    let hi = d.hi
+    if both != NONE {
+        lo &= s.all[both.to_u64()].lo
+        hi &= s.all[both.to_u64()].hi
+    }
+    let off = s.items.len().to_u32()
+    for it in d.items { s.items.push(it) }
+    let len = d.items.len().to_u32()
+    let wide = if len > 0 { WIDE_LOOK } else if neg { WIDE_ALL } else { WIDE_NONE }
+    if neg {
+        lo = ~lo
+        hi = ~hi
+    }
+    s.all.push(Set { lo, hi, wide, neg, both, off, len })
+    (s.all.len() - 1).to_u32()
+}

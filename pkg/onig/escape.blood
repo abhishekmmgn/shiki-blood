@@ -1,0 +1,279 @@
+/// Backslash escapes and bracketed classes.
+namespace onig
+
+priv fn hex_digit(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u32()) }
+    let low = c | 32
+    if low >= 'a' && low <= 'f' { return .Some((low - 'a').to_u32() + 10) }
+    .None
+}
+
+/// Up to `most` digits in `base`, stopping early at the first other byte.
+priv fn read_digits(src: [u8], mut r: Reader, base: u32, most: u64) -> u32 {
+    let v: u32 = 0
+    for _ in 0..most {
+        let d = hex_digit(peek(src, r, 0)) ?? base
+        if r.at >= src.len() || d >= base { break }
+        v = v * base + d
+        r.at += 1
+    }
+    v
+}
+
+/// The character named by an escape whose letter is at the reader, or `None` for a letter with another meaning.
+priv fn escaped_char(src: [u8], mut r: Reader) -> Option<u32> fails { BadPattern } {
+    let c = src[r.at]
+    let plain: u32 = match c {
+        'n' => 10
+        't' => 9
+        'r' => 13
+        'f' => 12
+        'v' => 11
+        'a' => 7
+        'e' => 27
+        'x' => {
+            r.at += 1
+            if peek(src, r, 0) != '{' { return .Some(read_digits(src, mut r, 16, 2)) }
+            r.at += 1
+            let v = read_digits(src, mut r, 16, 7)
+            if peek(src, r, 0) != '}' || v > 0x10FFFF { fail bad(r, "bad \\x{..}") }
+            v
+        }
+        'u' => {
+            r.at += 1
+            return .Some(read_digits(src, mut r, 16, 4))
+        }
+        '0' => {
+            r.at += 1
+            return .Some(read_digits(src, mut r, 8, 2))
+        }
+        _ => {
+            if (c | 32) >= 'a' && (c | 32) <= 'z' || (c >= '1' && c <= '9') { return .None }
+            let s = scalar_at(src, r.at)
+            r.at += s.1
+            return .Some(s.0)
+        }
+    }
+    r.at += 1
+    .Some(plain)
+}
+
+/// `\d`, `\s`, `\w` and their opposites.
+priv fn shorthand(c: u8) -> Option<(Table, bool)> {
+    match c {
+        'd' => .Some((Table.Digit, false))
+        'D' => .Some((Table.Digit, true))
+        's' => .Some((Table.Space, false))
+        'S' => .Some((Table.Space, true))
+        'w' => .Some((Table.Word, false))
+        'W' => .Some((Table.Word, true))
+        _ => .None
+    }
+}
+
+priv fn table_named(name: str) -> Option<Table> {
+    match name {
+        "alpha" => .Some(Table.Alpha)
+        "alnum" => .Some(Table.Alnum)
+        "upper" => .Some(Table.Upper)
+        "lower" => .Some(Table.Lower)
+        "digit" => .Some(Table.Digit)
+        "space" => .Some(Table.Space)
+        "punct" => .Some(Table.Punct)
+        "word" => .Some(Table.Word)
+        _ => .None
+    }
+}
+
+/// `\p{name}`, `\p{^name}` or `\P{name}`, with the reader on the `p`.
+priv fn read_property(src: [u8], mut r: Reader) -> (Table, bool) fails { BadPattern } {
+    let neg = src[r.at] == 'P'
+    r.at += 1
+    if peek(src, r, 0) != '{' { fail bad(r, "bad property") }
+    r.at += 1
+    if peek(src, r, 0) == '^' {
+        neg = !neg
+        r.at += 1
+    }
+    let from = r.at
+    while r.at < src.len() && src[r.at] != '}' { r.at += 1 }
+    let name = std.text.ascii_lower_str(std.bytes.to_str(src[from..r.at]) ?? "")
+    r.at += 1
+    let .Some(t) = table_named(name) else { fail bad(r, "unsupported property") }
+    (t, neg)
+}
+
+/// An escape outside a class, with the reader on the backslash.
+priv fn parse_escape(src: [u8], mut r: Reader, mut t: Ast, mut sets: Sets) -> u32 fails { BadPattern } {
+    r.at += 1
+    if r.at >= src.len() { fail bad(r, "pattern ends in a backslash") }
+    let c = src[r.at]
+    if shorthand(c) is .Some(s) {
+        r.at += 1
+        return class_node(mut t, mut sets, s.0, s.1)
+    }
+    match c {
+        'h' | 'H' => {
+            r.at += 1
+            hex_node(mut t, mut sets, c == 'H')
+        }
+        'N' => {
+            r.at += 1
+            ast_add(mut t, Node.One { set: NOT_NEWLINE })
+        }
+        'O' => {
+            r.at += 1
+            ast_add(mut t, Node.One { set: ANYTHING })
+        }
+        'b' => place(mut r, mut t, Place.WordEdge)
+        'B' => place(mut r, mut t, Place.NotWordEdge)
+        'A' => place(mut r, mut t, Place.TextStart)
+        'G' => place(mut r, mut t, Place.SearchStart)
+        'z' => place(mut r, mut t, Place.TextEnd)
+        'Z' => place(mut r, mut t, Place.TextEndNewline)
+        'p' | 'P' => {
+            let p = read_property(src, mut r)?
+            class_node(mut t, mut sets, p.0, p.1)
+        }
+        'k' | 'g' => {
+            r.at += 1
+            if peek(src, r, 0) != '<' { fail bad(r, "expected < after \\k or \\g") }
+            r.at += 1
+            let name = read_name(src, mut r)?
+            let n = group_number(t, r, name)?
+            if c == 'k' { return ast_add(mut t, Node.Backref { n, fold: r.fold }) }
+            t.called.push(n)
+            ast_add(mut t, Node.Call { n })
+        }
+        _ if c >= '1' && c <= '9' => {
+            let from = r.at
+            let n: u32 = 0
+            while r.at < src.len() && src[r.at] >= '0' && src[r.at] <= '9' && n < 1000 {
+                n = n * 10 + (src[r.at] - '0').to_u32()
+                r.at += 1
+            }
+            if n <= 9 || n <= t.groups { return ast_add(mut t, Node.Backref { n, fold: r.fold }) }
+            // Not a group: an octal character code instead.
+            r.at = from
+            if c > '7' { fail bad(r, "unknown group") }
+            let code = read_digits(src, mut r, 8, 3)
+            literal(mut t, mut sets, r.fold, code)
+        }
+        _ => {
+            let .Some(ch) = escaped_char(src, mut r)? else {
+                // An unknown letter stands for itself.
+                r.at += 1
+                return literal(mut t, mut sets, r.fold, c.to_u32())
+            }
+            literal(mut t, mut sets, r.fold, ch)
+        }
+    }
+}
+
+/// A bracketed class with the reader on the `[`. Returns the set's id.
+priv fn parse_class(src: [u8], mut r: Reader, mut sets: Sets) -> u32 fails { BadPattern } {
+    r.depth += 1
+    if r.depth > MAX_DEPTH { fail bad(r, "nested too deeply") }
+    r.at += 1
+    let neg = peek(src, r, 0) == '^'
+    if neg { r.at += 1 }
+    let d = draft_new(r.fold)
+    let both = NONE
+    let first = true
+    while true {
+        if r.at >= src.len() { fail bad(r, "missing ]") }
+        let c = src[r.at]
+        if c == ']' && !first { break }
+        first = false
+        if c == '[' && peek(src, r, 1) == ':' && posix(src, mut r, mut d) { continue }
+        if c == '[' {
+            let sub = parse_class(src, mut r, mut sets)?
+            draft_sub(mut d, sets, sub)
+            continue
+        }
+        if c == '&' && peek(src, r, 1) == '&' {
+            r.at += 2
+            both = sets_add(mut sets, d, false, both)
+            d = draft_new(r.fold)
+            continue
+        }
+        class_member(src, mut r, mut d)?
+    }
+    r.at += 1
+    r.depth -= 1
+    sets_add(mut sets, d, neg, both)
+}
+
+/// `[:name:]` inside a class. Returns false, consuming nothing, when it is not one.
+priv fn posix(src: [u8], mut r: Reader, mut d: Draft) -> bool {
+    let i = r.at + 2
+    let neg = i < src.len() && src[i] == '^'
+    if neg { i += 1 }
+    let from = i
+    while i < src.len() && src[i] >= 'a' && src[i] <= 'z' { i += 1 }
+    if i + 1 >= src.len() || src[i] != ':' || src[i + 1] != ']' { return false }
+    let .Some(t) = table_named(std.bytes.to_str(src[from..i]) ?? "") else { return false }
+    draft_table(mut d, t, neg)
+    r.at = i + 2
+    true
+}
+
+/// One character, range or shorthand inside a class.
+priv fn class_member(src: [u8], mut r: Reader, mut d: Draft) fails { BadPattern } {
+    let .Some(lo) = class_char(src, mut r, mut d)? else { return }
+    let next = peek(src, r, 1)
+    if peek(src, r, 0) != '-' || next == ']' || next == 0 || (next == '[' && peek(src, r, 2) != 0) {
+        draft_range(mut d, lo, lo)
+        return
+    }
+    r.at += 1
+    let .Some(hi) = class_char(src, mut r, mut d)? else {
+        // `a-\w`: no range, so both ends count by themselves.
+        draft_range(mut d, lo, lo)
+        draft_range(mut d, 45, 45)
+        return
+    }
+    if hi < lo { fail bad(r, "empty range in class") }
+    draft_range(mut d, lo, hi)
+}
+
+/// One character inside a class. `None` means a shorthand, already added to the draft.
+priv fn class_char(src: [u8], mut r: Reader, mut d: Draft) -> Option<u32> fails { BadPattern } {
+    if src[r.at] != '\\' {
+        let s = scalar_at(src, r.at)
+        r.at += s.1
+        return .Some(s.0)
+    }
+    r.at += 1
+    if r.at >= src.len() { fail bad(r, "missing ]") }
+    let c = src[r.at]
+    if shorthand(c) is .Some(s) {
+        r.at += 1
+        draft_table(mut d, s.0, s.1)
+        return .None
+    }
+    match c {
+        'h' => {
+            r.at += 1
+            draft_hex(mut d)
+            .None
+        }
+        'p' | 'P' => {
+            let p = read_property(src, mut r)?
+            draft_table(mut d, p.0, p.1)
+            .None
+        }
+        'b' => {
+            r.at += 1
+            .Some(8)
+        }
+        _ => {
+            if c >= '1' && c <= '7' { return .Some(read_digits(src, mut r, 8, 3)) }
+            let .Some(ch) = escaped_char(src, mut r)? else {
+                r.at += 1
+                return .Some(c.to_u32())
+            }
+            .Some(ch)
+        }
+    }
+}

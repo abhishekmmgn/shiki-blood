@@ -1,0 +1,242 @@
+/// Syntax tree to instructions. All patterns of a pool share one instruction list.
+namespace onig
+
+@derive(Copy)
+priv enum Inst {
+    Match
+    /// Literal bytes `text[off..off + len]`.
+    Text { off: u32, len: u32 }
+    One { set: u32 }
+    /// Repeat of a single character, without a stack entry per character.
+    Run { set: u32, min: u32, max: u32, mode: u8 }
+    /// Try `next`, then `other`.
+    Split { next: u32, other: u32 }
+    Jump { to: u32 }
+    /// Store the position in a slot.
+    Save { slot: u32 }
+    /// Leave a loop whose last round consumed nothing.
+    Progress { slot: u32, exit: u32 }
+    /// Start of a lookahead, lookbehind or atomic group.
+    Mark
+    /// Same, for a negative one: carry on at `other` if the body fails.
+    NegMark { other: u32 }
+    /// Body matched: forget its choices and return to the mark's position.
+    LookDone
+    /// Body matched: forget its choices, keep the position.
+    AtomicDone
+    /// Body of a negative look matched, so the look fails.
+    NegDone
+    /// Step back between `min` and `max` characters.
+    Back { min: u32, max: u32 }
+    /// A lookbehind body must end where the look started.
+    BehindDone
+    At { place: Place }
+    Backref { n: u32, fold: bool }
+    Call { to: u32 }
+    /// End of a group that is also called: store its captures and return.
+    Return { n: u32 }
+}
+
+/// A pattern this many instructions long is refused.
+priv const MAX_CODE: u64 = 400_000
+
+priv struct Builder {
+    /// Added to a tree's text offsets to get pool offsets.
+    text_base: u32
+    slots: u32
+    first_inst: u64
+    /// Address of each called group's body, and the calls still waiting for it.
+    subs: Vec<Span>
+    waiting: Vec<Span>
+}
+
+priv fn emit(mut code: Vec<Inst>, i: Inst) -> u32 {
+    code.push(i)
+    (code.len() - 1).to_u32()
+}
+
+priv fn here(code: Vec<Inst>) -> u32 { code.len().to_u32() }
+
+priv fn patch(mut code: Vec<Inst>, at: u32, i: Inst) { code[at.to_u64()] = i }
+
+/// Emit a whole pattern: capture 0 around the tree, then `Match`. Returns the slot count.
+priv fn emit_pattern(mut code: Vec<Inst>, mut sets: Sets, t: Ast, root: u32, text_base: u32) -> u32 fails { BadPattern } {
+    let b = Builder { text_base, slots: (t.groups + 1) * 2, first_inst: code.len(), subs: Vec.new<Span>(), waiting: Vec.new<Span>() }
+    emit_node(mut code, mut sets, mut b, t, root)?
+    code.push(Inst.Match)
+    for w in b.waiting {
+        let to = NONE
+        for s in b.subs {
+            if s.lo == w.lo { to = s.hi }
+        }
+        if to == NONE { fail BadPattern { at: 0, why: "call of an unknown group" } }
+        patch(mut code, w.hi, Inst.Call { to })
+    }
+    b.slots
+}
+
+/// The set for a node that always matches exactly one character.
+priv fn single(mut sets: Sets, t: Ast, id: u32) -> Option<u32> {
+    match t.nodes[id.to_u64()] {
+        Node.One { set } => .Some(set)
+        Node.Lit { off, len } => {
+            let s = scalar_at(t.text, off.to_u64())
+            if s.1 != len { return .None }
+            let d = draft_new(false)
+            draft_range(mut d, s.0, s.0)
+            .Some(sets_add(mut sets, d, false, NONE))
+        }
+        _ => .None
+    }
+}
+
+priv fn emit_node(mut code: Vec<Inst>, mut sets: Sets, mut b: Builder, t: Ast, id: u32) fails { BadPattern } {
+    if code.len() - b.first_inst > MAX_CODE { fail BadPattern { at: 0, why: "repeats expand to too much code" } }
+    match t.nodes[id.to_u64()] {
+        Node.Empty => {}
+        Node.Lit { off, len } => { code.push(Inst.Text { off: off + b.text_base, len }) }
+        Node.One { set } => { code.push(Inst.One { set }) }
+        Node.Cat { off, len } => emit_cat(mut code, mut sets, mut b, t, off.to_u64(), (off + len).to_u64())?
+        Node.Alt { off, len } => {
+            let exits = Vec.new<u32>()
+            let last = (off + len - 1).to_u64()
+            for i in off.to_u64()..last {
+                let split = emit(mut code, Inst.Match)
+                emit_node(mut code, mut sets, mut b, t, t.kids[i])?
+                exits.push(emit(mut code, Inst.Match))
+                patch(mut code, split, Inst.Split { next: split + 1, other: here(code) })
+            }
+            emit_node(mut code, mut sets, mut b, t, t.kids[last])?
+            let to = here(code)
+            for e in exits { patch(mut code, e, Inst.Jump { to }) }
+        }
+        Node.Rep { kid, min, max, mode } => emit_rep(mut code, mut sets, mut b, t, kid, min, max, mode)?
+        Node.Group { n, kid } => {
+            if t.called.contains(n) {
+                let call = emit(mut code, Inst.Match)
+                let over = emit(mut code, Inst.Match)
+                b.subs.push(Span { lo: n, hi: here(code) })
+                patch(mut code, call, Inst.Call { to: here(code) })
+                emit_node(mut code, mut sets, mut b, t, kid)?
+                code.push(Inst.Return { n })
+                patch(mut code, over, Inst.Jump { to: here(code) })
+            } else {
+                code.push(Inst.Save { slot: n * 2 })
+                emit_node(mut code, mut sets, mut b, t, kid)?
+                code.push(Inst.Save { slot: n * 2 + 1 })
+            }
+        }
+        Node.Look { kid, behind, neg } => {
+            let mark = emit(mut code, Inst.Mark)
+            if behind { emit_behind(mut code, mut sets, mut b, t, kid)? } else { emit_node(mut code, mut sets, mut b, t, kid)? }
+            if neg {
+                code.push(Inst.NegDone)
+                patch(mut code, mark, Inst.NegMark { other: here(code) })
+            } else {
+                code.push(Inst.LookDone)
+            }
+        }
+        Node.Atomic { kid } => {
+            code.push(Inst.Mark)
+            emit_node(mut code, mut sets, mut b, t, kid)?
+            code.push(Inst.AtomicDone)
+        }
+        Node.Backref { n, fold } => {
+            if n > t.groups { fail BadPattern { at: 0, why: "backreference to an unknown group" } }
+            code.push(Inst.Backref { n, fold })
+        }
+        Node.Call { n } => {
+            let at = emit(mut code, Inst.Match)
+            b.waiting.push(Span { lo: n, hi: at })
+        }
+        Node.At { place } => { code.push(Inst.At { place }) }
+    }
+}
+
+/// A sequence, with neighbouring literals joined into one.
+priv fn emit_cat(mut code: Vec<Inst>, mut sets: Sets, mut b: Builder, t: Ast, from: u64, to: u64) fails { BadPattern } {
+    let i = from
+    while i < to {
+        if t.nodes[t.kids[i].to_u64()] is .Lit { off, len } {
+            let end = off + len
+            i += 1
+            while i < to && (t.nodes[t.kids[i].to_u64()] is .Lit { off: o2, len: l2 } && o2 == end) {
+                end += width_of_lit(t, t.kids[i])
+                i += 1
+            }
+            code.push(Inst.Text { off: off + b.text_base, len: end - off })
+        } else {
+            emit_node(mut code, mut sets, mut b, t, t.kids[i])?
+            i += 1
+        }
+    }
+}
+
+priv fn width_of_lit(t: Ast, id: u32) -> u32 {
+    if t.nodes[id.to_u64()] is .Lit { off: _, len } { len } else { 0 }
+}
+
+priv fn emit_rep(mut code: Vec<Inst>, mut sets: Sets, mut b: Builder, t: Ast, kid: u32, min: u32, max: u32, mode: u8) fails { BadPattern } {
+    if single(mut sets, t, kid) is .Some(set) {
+        code.push(Inst.Run { set, min, max, mode })
+        return
+    }
+    if mode == POSSESSIVE { code.push(Inst.Mark) }
+    // Repeats with bounds are written out: the grammars never go past 8.
+    for _ in 0..min.to_u64() { emit_node(mut code, mut sets, mut b, t, kid)? }
+    if max == INF {
+        let split = emit(mut code, Inst.Match)
+        let empty = width(t, kid).min == 0
+        let slot = b.slots
+        if empty {
+            b.slots += 1
+            code.push(Inst.Save { slot })
+        }
+        emit_node(mut code, mut sets, mut b, t, kid)?
+        let check = if empty { emit(mut code, Inst.Match) } else { NONE }
+        code.push(Inst.Jump { to: split })
+        let exit = here(code)
+        if empty { patch(mut code, check, Inst.Progress { slot, exit }) }
+        patch(mut code, split, split_for(mode, split + 1, exit))
+    } else {
+        let splits = Vec.new<u32>()
+        for _ in min.to_u64()..max.to_u64() {
+            splits.push(emit(mut code, Inst.Match))
+            emit_node(mut code, mut sets, mut b, t, kid)?
+        }
+        let exit = here(code)
+        for s in splits { patch(mut code, s, split_for(mode, s + 1, exit)) }
+    }
+    if mode == POSSESSIVE { code.push(Inst.AtomicDone) }
+}
+
+priv fn split_for(mode: u8, body_at: u32, exit: u32) -> Inst {
+    if mode == LAZY { Inst.Split { next: exit, other: body_at } } else { Inst.Split { next: body_at, other: exit } }
+}
+
+/// A lookbehind body. Each alternative steps back by its own width, shortest first, as Oniguruma does.
+priv fn emit_behind(mut code: Vec<Inst>, mut sets: Sets, mut b: Builder, t: Ast, kid: u32) fails { BadPattern } {
+    if t.nodes[kid.to_u64()] is .Alt { off, len } {
+        let exits = Vec.new<u32>()
+        let last = (off + len - 1).to_u64()
+        for i in off.to_u64()..=last {
+            let split = if i < last { emit(mut code, Inst.Match) } else { NONE }
+            emit_behind_arm(mut code, mut sets, mut b, t, t.kids[i])?
+            if i < last {
+                exits.push(emit(mut code, Inst.Match))
+                patch(mut code, split, Inst.Split { next: split + 1, other: here(code) })
+            }
+        }
+        let to = here(code)
+        for e in exits { patch(mut code, e, Inst.Jump { to }) }
+    } else {
+        emit_behind_arm(mut code, mut sets, mut b, t, kid)?
+    }
+}
+
+priv fn emit_behind_arm(mut code: Vec<Inst>, mut sets: Sets, mut b: Builder, t: Ast, arm: u32) fails { BadPattern } {
+    let w = width(t, arm)
+    if w.max > 0 { code.push(Inst.Back { min: w.min, max: w.max }) }
+    emit_node(mut code, mut sets, mut b, t, arm)?
+    if w.min != w.max { code.push(Inst.BehindDone) }
+}
