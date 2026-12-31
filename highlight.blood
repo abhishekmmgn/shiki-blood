@@ -2,6 +2,7 @@
 namespace shiki_blood
 
 /// The theme, language or built-in data could not be used.
+@derive(Copy)
 pub enum SetupError { UnknownTheme, BadData }
 
 /// One language and one theme, loaded and ready. Patterns compile as they are first needed.
