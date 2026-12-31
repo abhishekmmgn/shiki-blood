@@ -100,19 +100,31 @@ priv fn check_while<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], 
     at
 }
 
+/// Push the scopes of the name left in `cx.name_buf`. Each distinct name is split and interned once.
+priv fn push_built_name<M>(mut cx: Context<M>, node: u32) -> u32 {
+    if cx.name_ids.index_of_slice_opt(cx.name_buf.view_of()) is .Some(at) {
+        return scopes_push_all(mut cx.scopes, cx.theme, node, cx.name_ids.values_view()[at])
+    }
+    let ids: Vec<u32> = []
+    scopes_intern_list(mut cx.scopes, utf8_text(cx.name_buf.view_of()), mut ids)
+    let pushed = scopes_push_all(mut cx.scopes, cx.theme, node, ids)
+    cx.name_ids.insert(cx.name_buf.view_of().to_vec(), move ids)
+    pushed
+}
+
 /// Push the scopes of a rule's name, filling capture references from `caps`.
 priv fn push_name<M>(mut cx: Context<M>, g: Grammar, rule: u32, node: u32, line: [u8], caps: Vec<onig.Span>) -> u32 {
     if g.build.rules[rule].name.is_empty() { return node }
     if !g.build.rules[rule].name_refs { return scopes_push_all(mut cx.scopes, cx.theme, node, g.build.rules[rule].name_ids) }
-    let name = replace_name_refs(g.build.rules[rule].name, line, caps)
-    scopes_push_names(mut cx.scopes, cx.theme, node, name)
+    replace_name_refs(g.build.rules[rule].name, line, caps, mut cx.name_buf)
+    push_built_name(mut cx, node)
 }
 
 priv fn push_content_name<M>(mut cx: Context<M>, g: Grammar, rule: u32, node: u32, line: [u8], caps: Vec<onig.Span>) -> u32 {
     if g.build.rules[rule].content_name.is_empty() { return node }
     if !g.build.rules[rule].content_refs { return scopes_push_all(mut cx.scopes, cx.theme, node, g.build.rules[rule].content_ids) }
-    let name = replace_name_refs(g.build.rules[rule].content_name, line, caps)
-    scopes_push_names(mut cx.scopes, cx.theme, node, name)
+    replace_name_refs(g.build.rules[rule].content_name, line, caps, mut cx.name_buf)
+    push_built_name(mut cx, node)
 }
 
 /// Whether a frame entered at the same position as `pushed` already runs the same rule.
@@ -150,7 +162,9 @@ priv fn enter_rule<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], l
         frame.content_scopes = push_content_name(mut cx, g, rule, name_node, line, caps)
         if g.build.rules[rule].end_refs {
             let resolved = resolve_back_references(g.build.rules[rule].end_source, line, caps)
-            frame.end_source = intern_pattern(mut cx, resolved)?
+            // vscode-textmate reads an empty while pattern as absent and searches for U+FFFF instead.
+            let never = resolved.is_empty() && kind is .BeginWhile
+            frame.end_source = intern_pattern(mut cx, if never { "\u{ffff}" } else { resolved })?
         }
         top = push_frame(mut cx.frames, frame)
         if !advanced && same_rule_as(cx.frames, before, top) {

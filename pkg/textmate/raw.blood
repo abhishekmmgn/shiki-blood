@@ -52,6 +52,8 @@ struct RawStore {
     capture_sets: Vec<Vec<RawCapture>> = []
     grammars: Vec<RawGrammar> = []
     by_scope: Map<str, u32> = []
+    /// How many rule objects enclose the one being parsed.
+    depth: u64 = 0u64
 }
 
 priv fn raw_add_rule(mut s: RawStore, move r: RawRule) -> u32 {
@@ -136,13 +138,19 @@ priv fn empty_capture_set(mut s: RawStore) -> u32 {
     (s.capture_sets.len() - 1u64).to_u32()
 }
 
+/// Far more than any grammar needs, and few enough not to exhaust the stack.
+const MAX_RULE_DEPTH: u64 = 200u64
+
 /// Parse the rule object starting at the next byte.
 priv fn parse_rule(mut s: RawStore, src: [u8], mut at: u64) -> u32 fails { GrammarError } {
     json_expect(src, mut at, '{')?
+    s.depth += 1
+    if s.depth > MAX_RULE_DEPTH { fail GrammarError { at, why: "rules nested too deeply" } }
     let r: RawRule = RawRule {}
     while json_key(src, mut at)? is .Some(key) {
         parse_rule_field(mut s, mut r, key, src, mut at)?
     }
+    s.depth -= 1
     raw_add_rule(mut s, move r)
 }
 
@@ -229,9 +237,12 @@ priv fn parse_grammar(mut s: RawStore, src: [u8], mut at: u64) fails { GrammarEr
 /// Parse a grammar object, or an array of them as Shiki's language modules export.
 priv fn raw_load(mut s: RawStore, src: [u8]) fails { GrammarError } {
     let at: u64 = 0
+    s.depth = 0
     if json_eat(src, mut at, '[') {
         while json_item(src, mut at)? { parse_grammar(mut s, src, mut at)? }
     } else {
         parse_grammar(mut s, src, mut at)?
     }
+    let _ = json_peek(src, mut at)
+    if at < src.len() { fail GrammarError { at, why: "data after the grammar" } }
 }

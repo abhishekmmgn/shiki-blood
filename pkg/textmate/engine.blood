@@ -6,6 +6,8 @@ pub trait Matcher {
     fn intern(mut m: Self, source: str) -> u32 fails { onig.BadPattern };
     fn scanner(mut m: Self, move ids: Vec<u32>) -> u32;
     fn find(mut m: Self, scanner: u32, line: [u8], line_id: u64, start: u64, allow_a: bool, allow_g: bool, mut caps: Vec<onig.Span>) -> Option<u64>;
+    /// Drop every pattern and scanner. Earlier ids are invalid afterwards.
+    fn reset(mut m: Self);
 }
 
 /// `pkg/onig` with its pattern pool, match memory and scanners.
@@ -13,11 +15,14 @@ pub struct OnigMatcher {
     priv pool: onig.Pool
     priv scratch: onig.Scratch
     priv scanners: Vec<onig.Scanner>
+    priv empty: onig.Mark
 }
 
 /// A matcher with nothing compiled.
 pub fn OnigMatcher.new() -> OnigMatcher {
-    OnigMatcher { pool: onig.Pool.new(), scratch: onig.Scratch.new(), scanners: [] }
+    let pool = onig.Pool.new()
+    let empty = pool.mark()
+    OnigMatcher { pool, scratch: onig.Scratch.new(), scanners: [], empty }
 }
 
 impl Matcher for OnigMatcher {
@@ -32,5 +37,11 @@ impl Matcher for OnigMatcher {
 
     fn find(mut m: OnigMatcher, scanner: u32, line: [u8], line_id: u64, start: u64, allow_a: bool, allow_g: bool, mut caps: Vec<onig.Span>) -> Option<u64> {
         m.scanners[scanner].find(mut m.pool, line, line_id, start, allow_a, allow_g, mut m.scratch, mut caps)
+    }
+
+    // Patterns are compiled as lines need them, so those made from captured text are mixed with the grammars' own.
+    fn reset(mut m: OnigMatcher) {
+        m.pool.rewind(m.empty)
+        m.scanners.clear()
     }
 }

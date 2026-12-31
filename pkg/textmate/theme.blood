@@ -95,12 +95,15 @@ priv fn compare_rules(a: ParsedRule, b: ParsedRule) -> std.Ordering {
     if by_parents is .Equal { a.index.cmp(b.index) } else { by_parents }
 }
 
+/// Whether a setting has no scope. An empty list is JavaScript's `scope: []`, which counts as a scope.
+priv fn is_scopeless(setting: ThemeSetting) -> bool { setting.scopes.len() == 1u64 && setting.scopes[0u64].is_empty() }
+
 /// The rules of a theme in trie insertion order. The first setting is Shiki's scope-less default.
 priv fn parse_theme(fg: str, bg: str, settings: Vec<ThemeSetting>) -> Vec<ParsedRule> {
     let rules: Vec<ParsedRule> = []
     // `normalizeTheme` puts a scope-less entry first when the theme has none.
     let shift: u64 = 0
-    if settings.is_empty() || !settings[0u64].scopes.is_empty() {
+    if settings.is_empty() || !is_scopeless(settings[0u64]) {
         let fallback = ThemeSetting {
             scopes: [],
             font_style: .None,
@@ -111,9 +114,6 @@ priv fn parse_theme(fg: str, bg: str, settings: Vec<ThemeSetting>) -> Vec<Parsed
         shift = 1
     }
     for i in 0..settings.len() {
-        if settings[i].scopes.is_empty() {
-            rules.push(parse_selector_rule("", i + shift, settings[i]))
-        }
         for selector in settings[i].scopes { rules.push(parse_selector_rule(selector, i + shift, settings[i])) }
     }
     rules.sort_by { a, b => compare_rules(a, b) }

@@ -132,13 +132,6 @@ priv fn scopes_push_all(mut s: Scopes, theme: Theme, node: u32, ids: Vec<u32>) -
     at
 }
 
-/// Append the space-separated `names` to the list `node`.
-priv fn scopes_push_names(mut s: Scopes, theme: Theme, node: u32, names: str) -> u32 {
-    let ids: Vec<u32> = []
-    scopes_intern_list(mut s, names, mut ids)
-    scopes_push_all(mut s, theme, node, ids)
-}
-
 /// The scope ids of a list, outermost first.
 priv fn scopes_path(s: Scopes, node: u32, mut out: Vec<u32>) {
     out.clear()

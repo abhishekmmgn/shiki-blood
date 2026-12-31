@@ -1,7 +1,8 @@
 /// TextMate grammars and themes: the types shared by the tokenizer and the renderer.
 namespace textmate
 
-/// One entry of a theme's `settings`, after Shiki's `normalizeTheme`.
+/// One entry of a theme's `settings`, after Shiki's `normalizeTheme`. An entry without a scope has `scopes` `[""]`;
+/// an empty list matches nothing.
 pub struct ThemeSetting {
     scopes: Vec<str>
     font_style: Option<str>

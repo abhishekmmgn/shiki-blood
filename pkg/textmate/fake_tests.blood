@@ -86,6 +86,11 @@ priv fn fake_seq(p: [u8], from: u64, to: u64, line: [u8], at: FakeAt, mut caps: 
 }
 
 impl Matcher for FakeMatcher {
+    fn reset(mut m: FakeMatcher) {
+        m.sources = []
+        m.scanners = []
+    }
+
     fn intern(mut m: FakeMatcher, source: str) -> u32 fails { onig.BadPattern } {
         if source == "!bad" { fail onig.BadPattern { at: 0u64, why: "refused" } }
         for i in 0..m.sources.len() {

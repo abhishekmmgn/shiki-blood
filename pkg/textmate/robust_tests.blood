@@ -1,0 +1,154 @@
+/// Regressions for malformed input, unusual grammars and themes, and memory growth.
+namespace textmate
+
+priv fn render(mut r: Registry<FakeMatcher>, grammar: u64, lines: Vec<str>) -> str fails { PatternError } {
+    let out = ""
+    let state = State.initial()
+    let tokens: Vec<LineToken> = []
+    for line in lines {
+        state = r.tokenize_line(grammar, line, state, mut tokens)?
+        for t in tokens { out.push("${t.lo}-${t.hi}:${t.meta} ") }
+        out.push_byte('\n')
+    }
+    out
+}
+
+priv fn fake_registry(json: str) -> Registry<FakeMatcher> fails { GrammarError } {
+    let settings: Vec<ThemeSetting> = []
+    settings.push(ThemeSetting { scopes: scope_list("s"), font_style: .None, foreground: .Some("#111111"), background: .None })
+    let r = Registry.with_matcher(FakeMatcher {}, "#000000", "#ffffff", settings)
+    r.add_grammar(json)?
+    r
+}
+
+priv fn scope_list(scope: str) -> Vec<str> {
+    let v: Vec<str> = []
+    v.push(scope.clone())
+    v
+}
+
+priv fn lines(a: str, b: str) -> Vec<str> {
+    let v: Vec<str> = []
+    v.push(a.clone())
+    v.push(b.clone())
+    v
+}
+
+test "a while pattern that resolves to nothing never matches" {
+    let r = fake_registry(r##"{"scopeName":"s","patterns":[{"begin":"(y)?!","while":"\\1","name":"m"}]}"##)?
+    let grammar = r.grammar("s") ?? 99u64
+    let _ = render(mut r, grammar, lines("!", "a"))?
+    assert r.cx.matcher.sources.contains("\u{ffff}")
+    assert !r.cx.matcher.sources.contains("")
+}
+
+priv fn colored(move scopes: Vec<str>) -> ThemeSetting {
+    ThemeSetting { scopes, font_style: .None, foreground: .Some("#222222"), background: .None }
+}
+
+test "only a theme without a scope-less first entry gets the default rule" {
+    let bare: Vec<ThemeSetting> = []
+    bare.push(colored(scope_list("")))
+    assert std.text.join(Theme.new("#000000", "#ffffff", bare).colors, " ") == " #222222 #FFFFFF"
+    let empty: Vec<ThemeSetting> = []
+    empty.push(colored([]))
+    assert std.text.join(Theme.new("#000000", "#ffffff", empty).colors, " ") == " #000000 #FFFFFF"
+}
+
+priv fn refused(json: [u8]) -> bool {
+    let raw: RawStore = RawStore {}
+    let loaded = try raw_load(mut raw, json)
+    loaded is .Err(_)
+}
+
+test "malformed grammar JSON is an error" {
+    assert refused(r##"{"scopeName":"s","patterns":[}]}"##)
+    assert refused(r##"{"scopeName":"s","x":[}"##)
+    assert refused(r##"{"scopeName":"s","x":{]}"##)
+    assert refused(r##"{"scopeName":"s","x":nul}"##)
+    assert refused(r##"{"scopeName":"s","x":1.}"##)
+    assert refused(r##"{"scopeName":"s",}"##)
+    assert refused(r##"{"scopeName":"s" "a":1}"##)
+    assert refused(r##"{"scopeName":"s","patterns":[{},]}"##)
+    assert refused(r##"{"scopeName":"s","patterns":[,{}]}"##)
+    assert refused(r##"{"scopeName":"s"} x"##)
+    assert refused(r##"{"scopeName":"\q"}"##)
+    assert refused(r##"{"scopeName":"\ud800"}"##)
+    assert refused(r##"{"scopeName":"\udc00"}"##)
+    assert refused(r##"{"scopeName":"\ud800\u0041"}"##)
+    assert refused("{\"scopeName\":\"a\nb\"}")
+    let deep = "{\"scopeName\":\"s\",\"patterns\":["
+    for _i in 0..100000u64 { deep.push("{\"patterns\":[") }
+    assert refused(deep)
+    let nested = "{\"scopeName\":\"s\",\"x\":"
+    for _i in 0..100000u64 { nested.push_byte('[') }
+    assert refused(nested)
+}
+
+test "literals and numbers follow JavaScript truthiness" {
+    let raw: RawStore = RawStore {}
+    raw_load(mut raw, "{\"scopeName\":\"s\",\"x\":[-1.5e+3,true,null,{}],\"patterns\":[{\"match\":\"a\",\"applyEndPatternLast\":0\r\n}]}\t\r\n")?
+    assert !raw.rules[1u64].apply_end_last
+}
+
+const SAMPLE: str = r##"{"scopeName":"s.t","name":"t","aliases":["u"],"injections":{"L:comment":{"patterns":[{"match":"a"}]}},
+"injectTo":["s"],"patterns":[{"include":"#a"},{"begin":"(\\w)","end":"\\1","contentName":"c.$1","beginCaptures":{"1":{"name":"k"}},
+"applyEndPatternLast":1,"patterns":[{"include":"$self"}]}],"repository":{"a":{"match":"x\u00e9\ud83d\ude00","captures":[{"name":"y"}]}},"n":-0.5e2}"##
+
+test "truncated and mutated grammars load or fail cleanly" {
+    let whole: [u8] = SAMPLE
+    assert !refused(whole)
+    for n in 0..whole.len() { assert refused(whole[0u64..n]) }
+    let alphabet: [u8] = "{}[]\",:\\ u0d8etf-.\n"
+    let seed: u64 = 7
+    let failed: u64 = 0
+    for _case in 0..3000u64 {
+        let bytes: Vec<u8> = whole.to_vec()
+        for _edit in 0..3u64 {
+            seed = seed.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+            let at = (seed >> 33u32) % bytes.len()
+            let what = (seed >> 3u32) % (alphabet.len() + 2u64)
+            if what < alphabet.len() {
+                bytes[at] = alphabet[what]
+            } else if what == alphabet.len() {
+                bytes[at] = ((seed >> 17u32) % 256u64).to_u8()
+            } else {
+                bytes.truncate(at + 1u64)
+            }
+        }
+        if refused(bytes) { failed += 1 }
+    }
+    assert failed > 1000u64
+}
+
+test "trim keeps memory bounded over many files" {
+    let json = r##"{"scopeName":"s","patterns":[{"begin":"<<(\\w+)","end":"\\1","contentName":"body.$1","patterns":[{"match":"a"}]}]}"##
+    let r = fake_registry(json)?
+    let grammar = r.grammar("s") ?? 99u64
+    let first = render(mut r, grammar, lines("<<end0 a", "end0 a"))?
+    let most: u64 = 0
+    for i in 0..300u64 {
+        if r.retained() > 40u64 { r.trim() }
+        let _ = render(mut r, grammar, lines("<<end$i a", "end$i a"))?
+        if r.retained() > most { most = r.retained() }
+        assert r.cx.matcher.sources.len() < 40u64
+    }
+    assert most < 60u64
+    r.trim()
+    assert render(mut r, grammar, lines("<<end0 a", "end0 a"))? == first
+}
+
+test "the real matcher gives the same tokens after a trim" {
+    let r = Registry.new("#000000", "#ffffff", [])
+    r.add_grammar(r##"{"scopeName":"s","patterns":[{"begin":"<<(\\w+)","end":"\\1","name":"m","patterns":[{"match":"a"}]}]}"##)?
+    let grammar = r.grammar("s") ?? 99u64
+    let tokens: Vec<LineToken> = []
+    let _ = r.tokenize_line(grammar, "<<one a one a", State.initial(), mut tokens)?
+    let first = tokens.clone()
+    r.trim()
+    let _ = r.tokenize_line(grammar, "<<two a two a", State.initial(), mut tokens)?
+    r.trim()
+    let _ = r.tokenize_line(grammar, "<<one a one a", State.initial(), mut tokens)?
+    assert tokens.len() == first.len()
+    for i in 0..tokens.len() { assert tokens[i] == first[i] }
+}
