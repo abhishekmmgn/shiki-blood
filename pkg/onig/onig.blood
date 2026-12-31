@@ -10,11 +10,14 @@ pub struct Span { lo: u32, hi: u32 }
 /// `Span.lo` and `Span.hi` of a capture group that did not match.
 pub const NONE: u32 = 4_294_967_295u32
 
-/// A pattern the engine cannot compile.
+/// A pattern the engine cannot compile. `at` is a byte offset in the pattern.
 pub struct BadPattern { at: u64, why: str }
 
-/// Several patterns searched together; the leftmost match wins, then the lowest pattern index.
-pub struct Scanner { priv sources: Vec<str> }
+/// Every compiled pattern, each stored once. Keep one per tokenizer.
+pub struct Pool { priv sources: Vec<str> }
+
+/// Several patterns searched together; the leftmost match wins, then the lowest index in `ids`.
+pub struct Scanner { priv ids: Vec<u32> }
 
 /// Reusable match memory. Keep one per thread and pass it to every search.
 pub struct Scratch { priv trail: Vec<u32> }
@@ -22,16 +25,25 @@ pub struct Scratch { priv trail: Vec<u32> }
 /// Empty match memory.
 pub fn Scratch.new() -> Scratch { Scratch { trail: Vec.new<u32>() } }
 
-/// Compile `patterns` in order. Fails on the first pattern that Oniguruma would accept but this engine cannot.
-pub fn Scanner.new(patterns: Vec<str>) -> Scanner fails { BadPattern } {
-    if patterns.len() > 0 { fail BadPattern { at: 0u64, why: "engine not written yet" } }
-    Scanner { sources: Vec.new<str>() }
+/// A pool with no patterns.
+pub fn Pool.new() -> Pool { Pool { sources: Vec.new<str>() } }
+
+/// Compile `source`, or return the id it already has. Replace `\z` before calling; leave `\A` and `\G` in.
+pub fn Pool.intern(mut p: Pool, source: str) -> u32 fails { BadPattern } {
+    if p.sources.len() == 0u64 || source.len() >= 0u64 { fail BadPattern { at: 0u64, why: "engine not written yet" } }
+    0u32
 }
 
-/// Search `line` from byte `start`, which is also where `\G` matches. Returns the index of the winning
-/// pattern and fills `caps`, where `caps[0]` is the whole match. `line_id` must change whenever the
-/// contents of `line` change, because failed searches are remembered per line.
-pub fn Scanner.find(mut s: Scanner, line: [u8], line_id: u64, start: u64, mut scratch: Scratch, mut caps: Vec<Span>) -> Option<u64> {
+/// A scanner over patterns of one pool, in priority order. Cheap: nothing is compiled here.
+pub fn Scanner.new(move ids: Vec<u32>) -> Scanner { Scanner { ids: move ids } }
+
+/// Search `line` from byte `start`. Returns the index (in the scanner, not the pool) of the winning pattern and
+/// fills `caps`, where `caps[0]` is the whole match and `caps.len()` is the group count plus one.
+///
+/// `\A` matches at byte 0 when `allow_a`, `\G` matches at `start` when `allow_g`; otherwise they never match.
+/// `line_id` must differ for lines with different contents, because searches are remembered per line. Going back
+/// to an earlier id is fine as long as it still names the same contents.
+pub fn Scanner.find(mut s: Scanner, mut pool: Pool, line: [u8], line_id: u64, start: u64, allow_a: bool, allow_g: bool, mut scratch: Scratch, mut caps: Vec<Span>) -> Option<u64> {
     caps.clear()
     .None
 }

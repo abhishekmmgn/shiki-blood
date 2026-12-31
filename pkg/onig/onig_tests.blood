@@ -1,9 +1,10 @@
 namespace onig
 
 test "an empty scanner finds nothing" {
-    let s: Scanner = Scanner.new(Vec.new<str>())?
+    let pool: Pool = Pool.new()
+    let s: Scanner = Scanner.new(Vec.new<u32>())
     let scratch: Scratch = Scratch.new()
     let caps: Vec<Span> = Vec.new<Span>()
     let line: str = "abc\n"
-    assert s.find(line, 1u64, 0u64, mut scratch, mut caps).is_none()
+    assert s.find(mut pool, line, 1u64, 0u64, true, true, mut scratch, mut caps).is_none()
 }
