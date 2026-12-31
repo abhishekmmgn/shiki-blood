@@ -30,14 +30,14 @@ priv struct Set {
     len: u32
 }
 
-priv struct Sets { all: Vec<Set>, items: Vec<Item>, by_source: Map<str, u32> }
+priv struct Sets { all: Vec<Set>, items: Vec<Item> }
 
 /// Ids of the two sets every pool starts with.
 const NOT_NEWLINE: u32 = 0
 const ANYTHING: u32 = 1
 
 priv fn sets_new() -> Sets {
-    let s = Sets { all: Vec.new<Set>(), items: Vec.new<Item>(), by_source: Map.new<str, u32>() }
+    let s = Sets { all: Vec.new<Set>(), items: Vec.new<Item>() }
     s.all.push(Set { lo: ~(1u64 << 10), hi: ~0u64, wide: WIDE_ALL, neg: false, both: NONE, off: 0, len: 0 })
     s.all.push(Set { lo: ~0u64, hi: ~0u64, wide: WIDE_ALL, neg: false, both: NONE, off: 0, len: 0 })
     s

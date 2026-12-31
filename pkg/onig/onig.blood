@@ -26,14 +26,22 @@ priv enum Start {
 /// What a search needs to know about one pattern. `entry` is code that skips captures when nothing depends on them;
 /// `full` is the code that records them, run once a match is found.
 @derive(Copy)
-priv struct Pattern { entry: u32, slots: u32, full: u32, full_slots: u32, groups: u32, first: First, solid: First, before: First, needs: [Bits; 3], start: Start, uses_g: bool, tries: u32, wins: u32 }
+priv struct Pattern { entry: u32, slots: u32, full: u32, full_slots: u32, groups: u32, tries: u32, wins: u32 }
+
+/// What a scanner's tables are built from.
+priv struct Shape { first: First, solid: First, before: First, start: Start, uses_g: bool }
 
 /// Every compiled pattern, each stored once. Keep one per tokenizer.
 pub struct Pool {
     priv code: Code
     priv sets: Sets
     priv patterns: Vec<Pattern>
+    priv shapes: Vec<Shape>
+    /// Per pattern, sets of bytes of which each must occur on the line for a match.
+    priv needs: Vec<[Bits; 3]>
     priv by_source: Map<str, u32>
+    /// The source of each pattern, by id.
+    priv sources: Vec<str>
     /// For each position on line `seen_id`, the ASCII bytes from there to its end.
     priv seen: Vec<Bits>
     priv seen_id: Option<u64>
@@ -82,28 +90,59 @@ pub fn Scratch.new() -> Scratch {
 
 /// A pool with no patterns.
 pub fn Pool.new() -> Pool {
-    Pool { code: code_new(), sets: sets_new(), patterns: Vec.new<Pattern>(), by_source: Map.new<str, u32>(), seen: Vec.new<Bits>(), seen_id: .None }
+    Pool { code: code_new(), sets: sets_new(), patterns: Vec.new<Pattern>(), shapes: Vec.new<Shape>(), needs: Vec.new<[Bits; 3]>(), by_source: Map.new<str, u32>(), sources: Vec.new<str>(), seen: Vec.new<Bits>(), seen_id: .None }
 }
 
 /// Compile `source`, or return the id it already has. Replace `\z` before calling; leave `\A` and `\G` in.
 pub fn Pool.intern(mut p: Pool, source: str) -> u32 fails { BadPattern } {
     if p.by_source.get_view_str(source) is .Some(id) { return id }
-    let insts = p.code.insts.len()
-    let text = p.code.text.len()
-    let tables = p.code.tables.len()
+    let before = p.mark()
     pool_add(mut p, source) catch {
         BadPattern { at, why } => {
             // Leave nothing of a refused pattern behind.
-            p.code.insts.truncate(insts)
-            p.code.text.truncate(text)
-            p.code.tables.truncate(tables)
+            p.rewind(before)
             fail BadPattern { at, why }
         }
     }
 }
 
+/// How full a pool was at some moment.
+@derive(Copy)
+pub struct Mark { priv patterns: u64, priv insts: u64, priv text: u64, priv tables: u64, priv sets: u64, priv items: u64 }
+
+/// How many patterns the pool holds.
+pub fn Pool.len(p: Pool) -> u64 { p.patterns.len() }
+
+/// Remember how full the pool is, to go back there with `rewind`.
+pub fn Pool.mark(p: Pool) -> Mark {
+    Mark {
+        patterns: p.patterns.len()
+        insts: p.code.insts.len()
+        text: p.code.text.len()
+        tables: p.code.tables.len()
+        sets: p.sets.all.len()
+        items: p.sets.items.len()
+    }
+}
+
+/// Drop every pattern added since `m` was taken from this pool. Their ids become invalid and are given out again, so
+/// also drop every `Scanner` that holds one of them. Patterns and scanners from before stay as they are.
+pub fn Pool.rewind(mut p: Pool, m: Mark) {
+    for id in m.patterns..p.sources.len() { p.by_source.remove(p.sources[id]) }
+    p.sources.truncate(m.patterns)
+    p.patterns.truncate(m.patterns)
+    p.shapes.truncate(m.patterns)
+    p.needs.truncate(m.patterns)
+    p.code.insts.truncate(m.insts)
+    p.code.text.truncate(m.text)
+    p.code.tables.truncate(m.tables)
+    p.sets.all.truncate(m.sets)
+    p.sets.items.truncate(m.items)
+}
+
 priv fn pool_add(mut p: Pool, source: str) -> u32 fails { BadPattern } {
     let parsed = parse(source, mut p.sets)?
+    share_beginnings(mut parsed.0, p.sets, parsed.1)
     let groups = parsed.0.groups
     let text_base = p.code.text.len().to_u32()
     p.code.text.append_copy(parsed.0.text)
@@ -117,23 +156,18 @@ priv fn pool_add(mut p: Pool, source: str) -> u32 fails { BadPattern } {
     }
     // The scanner's table for the byte before a match has settled these already, unless characters above U+007F differ.
     while p.code.insts[entry.to_u64()] is .BehindSet { set, to, neg: _ } && to == NONE && p.sets.all[set.to_u64()].wide != WIDE_LOOK { entry += 1 }
-    p.patterns.push(Pattern {
-        entry
-        slots
-        full
-        full_slots
-        groups
+    p.patterns.push(Pattern { entry, slots, full, full_slots, groups, tries: 0, wins: 0 })
+    p.needs.push(needs_of_pattern(parsed.0, p.sets, parsed.1))
+    p.shapes.push(Shape {
         first: first_of_pattern(parsed.0, p.sets, parsed.1)
         solid: solid_of_pattern(parsed.0, p.sets, parsed.1)
         before: before_of(parsed.0, p.sets, parsed.1)
-        needs: needs_of_pattern(parsed.0, p.sets, parsed.1)
         start: if leading_place(parsed.0, parsed.1) == .Some(Place.SearchStart) { Start.Here } else { dot_start(parsed.0, parsed.1) }
         uses_g: mentions(parsed.0, Place.SearchStart)
-        tries: 0
-        wins: 0
     })
     let id = (p.patterns.len() - 1).to_u32()
     p.by_source.insert(source.clone(), id)
+    p.sources.push(source.clone())
     id
 }
 
@@ -200,13 +234,13 @@ pub fn Scanner.find(mut s: Scanner, mut pool: Pool, line: [u8], line_id: u64, st
                 let bit = may.trailing_zeros()
                 may &= may - 1
                 let i = w * 64 + bit
-                let pat = pool.patterns[s.ids[i].to_u64()]
-                if !meets(pat, pool.seen[at]) {
+                let id = s.ids[i]
+                if !meets(pool.needs[id.to_u64()], pool.seen[at]) {
                     s.alive[w] &= ~(1u64 << bit)
                     continue
                 }
                 // A pattern that mostly matches when tried records its captures at once, instead of running twice.
-                let id = s.ids[i]
+                let pat = pool.patterns[id.to_u64()]
                 pool.patterns[id.to_u64()].tries = pat.tries + 1
                 if pat.wins > pat.tries / 2 {
                     if !capture(pool, line, id, at, sub, mut scratch, mut caps) { continue }
@@ -254,21 +288,21 @@ priv fn build(mut s: Scanner, pool: Pool) {
     s.by_line = Vec.filled<u64>(s.words, 0u64)
     s.alive = Vec.filled<u64>(s.words, ~0u64)
     for i in 0..s.ids.len() {
-        let pat = pool.patterns[s.ids[i].to_u64()]
+        let id = s.ids[i].to_u64()
         let w = i / 64
         let bit = 1u64 << (i % 64)
         for row in 0..ROWS {
-            if row_in(pat.first, row) { s.next[row * s.words + w] |= bit }
-            if row_in(pat.solid, row) { s.solid[row * s.words + w] |= bit }
-            if row_in(pat.before, row) { s.prev[row * s.words + w] |= bit }
+            if row_in(pool.shapes[id].first, row) { s.next[row * s.words + w] |= bit }
+            if row_in(pool.shapes[id].solid, row) { s.solid[row * s.words + w] |= bit }
+            if row_in(pool.shapes[id].before, row) { s.prev[row * s.words + w] |= bit }
         }
-        match pat.start {
+        match pool.shapes[id].start {
             Start.Anywhere => { s.roaming[w] |= bit }
             Start.Here => {}
             Start.HereOrLine => { s.by_line[w] |= bit }
         }
-        if !pat.uses_g && pat.start != Start.Anywhere { s.uses_start = true }
-        if pat.uses_g { s.uses_g = true }
+        if !pool.shapes[id].uses_g && pool.shapes[id].start != Start.Anywhere { s.uses_start = true }
+        if pool.shapes[id].uses_g { s.uses_g = true }
     }
 }
 
@@ -289,8 +323,8 @@ priv fn read_bytes_on(line: [u8], mut seen: Vec<Bits>) {
 
 /// Whether the bytes `seen` include what every match of the pattern needs.
 @inline
-priv fn meets(pat: Pattern, seen: Bits) -> bool {
-    for n in pat.needs {
+priv fn meets(needs: [Bits; 3], seen: Bits) -> bool {
+    for n in needs {
         if n.lo & seen.lo == 0 && n.hi & seen.hi == 0 { return false }
     }
     true
@@ -300,7 +334,7 @@ priv fn meets(pat: Pattern, seen: Bits) -> bool {
 priv fn go(p: Pool, line: [u8], entry: u32, slots: u32, at: u64, sub: Subject, mut s: Scratch) -> Option<u64> {
     // Every slot in use is NONE between attempts; the one after the pattern's own holds the current call.
     s.call_slot = slots.to_u64()
-    while s.slots.len() <= s.call_slot { s.slots.push(NONE) }
+    for _ in s.slots.len()..(s.call_slot + 1) { s.slots.push(NONE) }
     run(p, line, entry, at, sub, mut s)
 }
 

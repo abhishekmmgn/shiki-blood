@@ -7,6 +7,11 @@ priv fn next_from(c: Code, sets: Sets, known: Vec<First>, from: u64, pc: u64) ->
     match c.insts[pc] {
         Inst.Fail => first_none(false)
         Inst.Text { off, len: _ } => first_byte(c.text[off.to_u64()])
+        Inst.TextFold { off, len: _ } => {
+            let letter = c.text[off.to_u64()]
+            let f = first_byte(letter)
+            First { hi: f.hi | f.hi >> 32, wide: letter == 's' || letter == 'k', ..f }
+        }
         Inst.One { set } => first_set(sets.all[set.to_u64()])
         Inst.Run { set, min, max: _, mode: _, then: _ } => {
             let own = first_set(sets.all[set.to_u64()])
@@ -20,6 +25,7 @@ priv fn next_from(c: Code, sets: Sets, known: Vec<First>, from: u64, pc: u64) ->
             f
         }
         Inst.Save { slot: _ } => after
+        Inst.SaveLast { slot: _, from: _ } => after
         Inst.Progress { slot: _, exit } => first_join(after, known[exit.to_u64() - from], false)
         Inst.Mark { after: end } => if end == NONE { after } else { known[end.to_u64() - from] }
         Inst.NegMark { other } => known[other.to_u64() - from]
