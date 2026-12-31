@@ -52,6 +52,9 @@ struct Context<M> {
     local: Vec<LocalScope> = []
     while_frames: Vec<u32> = []
     path: Vec<u32> = []
+    /// The scope name being built from captures, and the scope ids of every such name seen.
+    name_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    name_ids: Map<Vec<u8>, Vec<u32>> = []
 }
 
 priv fn intern_pattern<M: Matcher>(mut cx: Context<M>, source: str) -> u32 fails { PatternError } {

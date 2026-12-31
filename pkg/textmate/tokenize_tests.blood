@@ -3,7 +3,7 @@ namespace textmate
 
 priv fn toy_settings() -> Vec<ThemeSetting> {
     let out: Vec<ThemeSetting> = []
-    out.push(ThemeSetting { scopes: [], font_style: .None, foreground: .Some(r##"#bbbbbb"##), background: .Some(r##"#121212"##) })
+    out.push(ThemeSetting { scopes: [r##""##], font_style: .None, foreground: .Some(r##"#bbbbbb"##), background: .Some(r##"#121212"##) })
     out.push(ThemeSetting { scopes: [r##"comment"##], font_style: .Some(r##"italic"##), foreground: .Some(r##"#758575"##), background: .None })
     out.push(ThemeSetting { scopes: [r##"keyword"##, r##"keyword.control"##], font_style: .None, foreground: .Some(r##"#4d9375"##), background: .None })
     out.push(ThemeSetting { scopes: [r##"string"##], font_style: .None, foreground: .Some(r##"#c98a7d"##), background: .None })

@@ -23,13 +23,42 @@ pub fn Registry.with_matcher<M: Matcher>(move matcher: M, fg: str, bg: str, sett
     }
 }
 
-/// Load one grammar object, or an array of them. Add every grammar before the first `grammar` call.
+/// Load one grammar object, or an array of them.
+///
+/// Add every grammar before the first `tokenize_line`: a grammar already in use is not recompiled, so it does not
+/// see includes or `injectTo` grammars added later. A `scopeName` seen before is ignored, so the first one wins
+/// (vscode-textmate would replace it). After an error the registry keeps the grammars loaded before the bad one.
 pub fn Registry.add_grammar<M>(mut r: Registry<M>, json: [u8]) fails { GrammarError } {
     raw_load(mut r.cx.raw, json)?
 }
 
 /// The colors token metadata indexes into, upper case. Entry 0 is unused.
 pub fn Registry.colors<M>(r: Registry<M>) -> view Vec<str> from { r } { r.cx.theme.colors }
+
+/// How much tokenizing has built up beyond the grammars: end patterns made from captured text, scope names made
+/// from captures, scope lists and saved states. It grows with the variety of the input, not its length. Ordinary
+/// files give a few thousand in all.
+pub fn Registry.retained<M>(r: Registry<M>) -> u64 {
+    let total = r.cx.name_ids.len() + r.cx.scopes.nodes.len() + r.cx.states.keys.len()
+    for g in r.grammars { total += g.resolved.len() }
+    total
+}
+
+/// Drop everything `retained` counts, and with it every compiled pattern, which the next lines build again.
+///
+/// Grammar handles and colors stay valid. `State`s returned earlier do not, so call this only between files.
+pub fn Registry.trim<M: Matcher>(mut r: Registry<M>) {
+    r.cx.matcher.reset()
+    r.cx.scopes = Scopes {}
+    r.cx.states = States {}
+    r.cx.name_ids = Map.new()
+    for i in 0..r.grammars.len() {
+        let raw_index = r.grammars[i].raw_index
+        r.grammars[i] = closed_grammar(raw_index)
+    }
+}
+
+priv fn closed_grammar(raw_index: u32) -> Grammar { Grammar { build: Build { compiler: Compiler {}, rules: [] }, raw_index } }
 
 /// Switch theme. States returned before the switch must not be used again.
 pub fn Registry.set_theme<M>(mut r: Registry<M>, fg: str, bg: str, settings: Vec<ThemeSetting>) {
@@ -62,7 +91,7 @@ pub fn Registry.grammar<M>(mut r: Registry<M>, name: str) -> Option<u64> {
     let .Some(raw_index) = find_raw(r.cx.raw, name) else { return .None }
     if r.opened.get_view(raw_index) is .Some(found) { return .Some(found) }
     let index = r.grammars.len()
-    r.grammars.push(Grammar { build: Build { compiler: Compiler {}, rules: [] }, raw_index })
+    r.grammars.push(closed_grammar(raw_index))
     r.opened.insert(raw_index, index)
     .Some(index)
 }

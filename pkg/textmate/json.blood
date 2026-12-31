@@ -44,6 +44,17 @@ priv fn json_hex(src: [u8], mut at: u64) -> u32 fails { GrammarError } {
     v
 }
 
+priv fn json_surrogate(src: [u8], mut at: u64) -> u32 fails { GrammarError } {
+    let v = json_hex(src, mut at)?
+    if v >= 56320u32 && v < 57344u32 { fail GrammarError { at, why: "unpaired surrogate" } }
+    if v < 55296u32 || v >= 56320u32 { return v }
+    if at + 2u64 > src.len() || src[at] != '\\' || src[at + 1u64] != 'u' { fail GrammarError { at, why: "unpaired surrogate" } }
+    at += 2
+    let low = json_hex(src, mut at)?
+    if low < 56320u32 || low >= 57344u32 { fail GrammarError { at, why: "unpaired surrogate" } }
+    65536u32 + ((v - 55296u32) << 10u32) + (low - 56320u32)
+}
+
 /// Read one escape, after its backslash, onto `out`.
 priv fn json_escape(src: [u8], mut at: u64, mut out: Vec<u8>) fails { GrammarError } {
     if at >= src.len() { fail GrammarError { at, why: "short escape" } }
@@ -60,15 +71,12 @@ priv fn json_escape(src: [u8], mut at: u64, mut out: Vec<u8>) fails { GrammarErr
     } else if c == 'f' {
         out.push(12u8)
     } else if c == 'u' {
-        let v = json_hex(src, mut at)?
-        if v >= 55296u32 && v < 56320u32 && at + 6u64 <= src.len() && src[at] == '\\' && src[at + 1u64] == 'u' {
-            at += 2
-            let low = json_hex(src, mut at)?
-            v = 65536u32 + ((v - 55296u32) << 10u32) + (low - 56320u32)
-        }
+        let v = json_surrogate(src, mut at)?
         let _ = out.push_scalar(v)
-    } else {
+    } else if c == '"' || c == '\\' || c == '/' {
         out.push(c)
+    } else {
+        fail GrammarError { at, why: "unknown escape" }
     }
 }
 
@@ -76,7 +84,7 @@ priv fn json_escape(src: [u8], mut at: u64, mut out: Vec<u8>) fails { GrammarErr
 priv fn json_string(src: [u8], mut at: u64) -> str fails { GrammarError } {
     json_expect(src, mut at, '"')?
     let from = at
-    while at < src.len() && src[at] != '"' && src[at] != '\\' { at += 1 }
+    while at < src.len() && src[at] != '"' && src[at] != '\\' && src[at] >= ' ' { at += 1 }
     if at >= src.len() { fail GrammarError { at, why: "unterminated string" } }
     if src[at] == '"' {
         let s = std.text.from_utf8_slice(src[from..at]) catch { _ => fail GrammarError { at: from, why: "invalid UTF-8" } }
@@ -89,6 +97,7 @@ priv fn json_string(src: [u8], mut at: u64) -> str fails { GrammarError } {
             at += 1
             json_escape(src, mut at, mut out)?
         } else {
+            if src[at] < ' ' { fail GrammarError { at, why: "control byte in a string" } }
             out.push(src[at])
             at += 1
         }
@@ -97,46 +106,104 @@ priv fn json_string(src: [u8], mut at: u64) -> str fails { GrammarError } {
     std.text.from_utf8_slice(out) catch { _ => fail GrammarError { at: from, why: "invalid UTF-8" } }
 }
 
-/// Skip one value of any type. Returns whether JavaScript would treat it as true.
+priv fn json_digits(src: [u8], mut at: u64) -> bool fails { GrammarError } {
+    let from = at
+    let nonzero = false
+    while at < src.len() && is_digit(src[at]) {
+        if src[at] != '0' { nonzero = true }
+        at += 1
+    }
+    if at == from { fail GrammarError { at, why: "expected a value" } }
+    nonzero
+}
+
+priv fn json_word(src: [u8], mut at: u64, word: str) -> bool {
+    let w: [u8] = word
+    if at + w.len() > src.len() { return false }
+    for i in 0..w.len() {
+        if src[at + i] != w[i] { return false }
+    }
+    at += w.len()
+    true
+}
+
+/// A number, `true`, `false` or `null`. Returns whether JavaScript would treat it as true.
+priv fn json_scalar(src: [u8], mut at: u64) -> bool fails { GrammarError } {
+    let _ = json_peek(src, mut at)
+    if json_word(src, mut at, "true") { return true }
+    if json_word(src, mut at, "false") || json_word(src, mut at, "null") { return false }
+    if at < src.len() && src[at] == '-' { at += 1 }
+    let nonzero = json_digits(src, mut at)?
+    if at < src.len() && src[at] == '.' {
+        at += 1
+        if json_digits(src, mut at)? { nonzero = true }
+    }
+    if at < src.len() && (src[at] == 'e' || src[at] == 'E') {
+        at += 1
+        if at < src.len() && (src[at] == '+' || src[at] == '-') { at += 1 }
+        let _ = json_digits(src, mut at)?
+    }
+    nonzero
+}
+
+/// Skip one value of any type, checking it. Returns whether JavaScript would treat it as true.
 priv fn json_skip(src: [u8], mut at: u64) -> bool fails { GrammarError } {
     let c = json_peek(src, mut at)
     if c == '"' { return !json_string(src, mut at)?.is_empty() }
-    if c != '{' && c != '[' {
-        let from = at
-        while at < src.len() && src[at] != ',' && src[at] != '}' && src[at] != ']' && src[at] != ' ' && src[at] != '\n' { at += 1 }
-        return !(c == 'f' || c == 'n' || (at == from + 1u64 && c == '0'))
-    }
-    let depth: u64 = 0
-    while at < src.len() {
-        let b = src[at]
-        if b == '"' {
-            let _ = json_string(src, mut at)?
+    if c != '{' && c != '[' { return json_scalar(src, mut at)? }
+    // Not recursive, so deep nesting cannot exhaust the stack.
+    let open: Vec<u8> = []
+    open.push(c)
+    at += 1
+    while !open.is_empty() {
+        let more = if open[open.len() - 1u64] == '{' { json_key(src, mut at)?.is_some() } else { json_item(src, mut at)? }
+        if !more {
+            open.truncate(open.len() - 1u64)
             continue
         }
-        at += 1
-        if b == '{' || b == '[' {
-            depth += 1
-        } else if b == '}' || b == ']' {
-            depth -= 1
-            if depth == 0u64 { return true }
+        let next = json_peek(src, mut at)
+        if next == '{' || next == '[' {
+            open.push(next)
+            at += 1
+        } else if next == '"' {
+            let _ = json_string(src, mut at)?
+        } else {
+            let _ = json_scalar(src, mut at)?
         }
     }
-    fail GrammarError { at, why: "unterminated value" }
+    true
+}
+
+/// Whether nothing of the object or array opened by `open` comes before `at`. No value ends in a bracket.
+priv fn json_at_start(src: [u8], at: u64, open: u8) -> bool {
+    let i = at
+    while i > 0u64 {
+        i -= 1
+        let c = src[i]
+        if c != ' ' && c != '\n' && c != '\r' && c != '\t' { return c == open }
+    }
+    false
 }
 
 /// Step to the next member of an object whose `{` is consumed. `.None` consumes the `}`.
 priv fn json_key(src: [u8], mut at: u64) -> Option<str> fails { GrammarError } {
-    let _ = json_eat(src, mut at, ',')
+    let first = json_at_start(src, at, '{')
     if json_eat(src, mut at, '}') { return .None }
+    if !first { json_expect(src, mut at, ',')? }
     let key = json_string(src, mut at)?
     json_expect(src, mut at, ':')?
     .Some(key)
 }
 
-/// Step to the next element of an array whose `[` is consumed. `false` consumes the `]`.
+/// Step to the next element of an array whose `[` is consumed. `false` consumes the `]`. The caller must then
+/// read a value, which fails on anything else.
 priv fn json_item(src: [u8], mut at: u64) -> bool fails { GrammarError } {
-    let _ = json_eat(src, mut at, ',')
+    let first = json_at_start(src, at, '[')
     if json_eat(src, mut at, ']') { return false }
+    if !first {
+        json_expect(src, mut at, ',')?
+        if json_peek(src, mut at) == ']' { fail GrammarError { at, why: "trailing comma" } }
+    }
     if at >= src.len() { fail GrammarError { at, why: "unterminated array" } }
     true
 }

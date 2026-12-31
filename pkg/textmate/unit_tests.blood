@@ -20,7 +20,9 @@ test "scope names take captured text" {
     let caps: Vec<onig.Span> = []
     caps.push(onig.Span { lo: 0u32, hi: 6u32 })
     caps.push(onig.Span { lo: 0u32, hi: 6u32 })
-    assert replace_name_refs(r"k.$1.${1:/downcase}.${1:/upcase}.$7.${1:/other}", line, caps) == r"k.AbÉ.abé.ABÉ.$7.${1:/other}"
+    let out = std.bytes.Bytes.new()
+    replace_name_refs(r"k.$1.${1:/downcase}.${1:/upcase}.$7.${1:/other}", line, caps, mut out)
+    assert utf8_text(out.view_of()) == r"k.AbÉ.abé.ABÉ.$7.${1:/other}"
 }
 
 test "grammar JSON escapes, arrays and errors" {

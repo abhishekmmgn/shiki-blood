@@ -6,6 +6,8 @@ pub trait Matcher {
     fn intern(mut m: Self, source: str) -> u32 fails { onig.BadPattern };
     fn scanner(mut m: Self, move ids: Vec<u32>) -> u32;
     fn find(mut m: Self, scanner: u32, line: [u8], line_id: u64, start: u64, allow_a: bool, allow_g: bool, mut caps: Vec<onig.Span>) -> Option<u64>;
+    /// Drop every pattern and scanner. Earlier ids are invalid afterwards.
+    fn reset(mut m: Self);
 }
 
 /// `pkg/onig` with its pattern pool, match memory and scanners.
@@ -32,5 +34,12 @@ impl Matcher for OnigMatcher {
 
     fn find(mut m: OnigMatcher, scanner: u32, line: [u8], line_id: u64, start: u64, allow_a: bool, allow_g: bool, mut caps: Vec<onig.Span>) -> Option<u64> {
         m.scanners[scanner].find(mut m.pool, line, line_id, start, allow_a, allow_g, mut m.scratch, mut caps)
+    }
+
+    // `onig.Pool` cannot drop single patterns, so everything goes.
+    fn reset(mut m: OnigMatcher) {
+        m.pool = onig.Pool.new()
+        m.scratch = onig.Scratch.new()
+        m.scanners = []
     }
 }

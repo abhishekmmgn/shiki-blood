@@ -137,10 +137,22 @@ priv fn has_name_refs(name: str) -> bool {
     false
 }
 
-/// Fill a scope name's capture references. A reference to a group the pattern lacks stays as written.
-priv fn replace_name_refs(name: str, line: [u8], caps: Vec<onig.Span>) -> str {
+/// Write `bytes` in lower or upper case.
+priv fn push_cased(mut out: std.bytes.Bytes, bytes: [u8], up: bool) {
+    for b in bytes {
+        if b >= 128u8 {
+            let text = utf8_text(bytes)
+            out.push_str(if up { std.text.upper(text) } else { std.text.lower(text) })
+            return
+        }
+    }
+    for b in bytes { out.push_byte(if up { std.text.ascii_upper(b) } else { std.text.ascii_lower(b) }) }
+}
+
+/// Write `name` to `out` with its capture references filled in. A reference to a group the pattern lacks stays as written.
+priv fn replace_name_refs(name: str, line: [u8], caps: Vec<onig.Span>, mut out: std.bytes.Bytes) {
     let b: [u8] = name
-    let out = std.bytes.Bytes.new()
+    out.clear()
     let i: u64 = 0
     while i < b.len() {
         let found = name_ref_at(b, i)
@@ -148,13 +160,10 @@ priv fn replace_name_refs(name: str, line: [u8], caps: Vec<onig.Span>) -> str {
             let text = capture_bytes(line, caps, r.number)
             let from: u64 = 0
             while from < text.len() && text[from] == '.' { from += 1 }
-            let value = utf8_text(text[from..])
-            if r.mode == 1u8 {
-                out.push_str(std.text.lower(value))
-            } else if r.mode == 2u8 {
-                out.push_str(std.text.upper(value))
+            if r.mode == 0u8 {
+                out.push_bytes(text[from..])
             } else {
-                out.push_str(value)
+                push_cased(mut out, text[from..], r.mode == 2u8)
             }
             i = r.end
         } else {
@@ -162,5 +171,4 @@ priv fn replace_name_refs(name: str, line: [u8], caps: Vec<onig.Span>) -> str {
             i += 1
         }
     }
-    utf8_text(out.view_of())
 }
