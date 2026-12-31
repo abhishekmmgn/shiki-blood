@@ -157,3 +157,17 @@ test "alternatives that only look" {
 test "groups that call each other for ever give up" {
     assert one("(\\g<2>)(\\g<1>)", "a") == "none"
 }
+
+test "a leading .* is tried only where the search or a line starts" {
+    assert one("(?<!b).*c", "bac") == "0: 0-3"
+    assert shown(["(?<=a).*c"], "bac", 0) == "none"
+    assert shown(["(?<=a).*c"], "bac", 2) == "0: 2-3"
+    assert shown([".*c|.+d"], "ab\nxc", 0) == "0: 3-5"
+}
+
+test "blanks before a match do not hide it" {
+    assert one("\\s*(?:=|x)", "a  \t=") == "0: 1-5"
+    assert one("\\s*$", "a  ") == "0: 1-3"
+    assert one(" *é", "a  é") == "0: 1-5"
+    assert one("\\s*(?=\\s)b?", "a  c") == "0: 1-2"
+}

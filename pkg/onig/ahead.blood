@@ -102,7 +102,7 @@ priv fn thread_jumps(mut c: Code, from: u64) {
     for k in from..c.insts.len() {
         match c.insts[k] {
             Inst.Split { next, other, a, b } => { c.insts[k] = Inst.Split { next: landing(c.insts, next), other: landing(c.insts, other), a, b } }
-            Inst.Switch { table } => {
+            Inst.Switch { table } | Inst.SwitchBack { table } => {
                 for e in table.to_u64()..(table.to_u64() + SWITCH_SIZE) { c.tables[e] = landing(c.insts, c.tables[e]) }
             }
             Inst.Jump { to } => { c.insts[k] = Inst.Jump { to: landing(c.insts, to) } }
@@ -112,7 +112,7 @@ priv fn thread_jumps(mut c: Code, from: u64) {
     for k in from..c.insts.len() {
         let .Jump { to } = c.insts[k] else { continue }
         let there = c.insts[to.to_u64()]
-        if there is .Split { next: _, other: _, a: _, b: _ } || there is .Switch { table: _ } || there is .Match || there is .Fail { c.insts[k] = there }
+        if there is .Split { next: _, other: _, a: _, b: _ } || there is .Switch { table: _ } || there is .SwitchBack { table: _ } || there is .Match || there is .Fail { c.insts[k] = there }
     }
 }
 

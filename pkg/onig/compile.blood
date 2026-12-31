@@ -16,6 +16,8 @@ priv enum Inst {
     Jump { to: u32 }
     /// Jump by the next byte, through 130 entries of `tables`: ASCII, any other byte, end of text.
     Switch { table: u32 }
+    /// Same, by the byte before.
+    SwitchBack { table: u32 }
     /// Store the position in a slot.
     Save { slot: u32 }
     /// Leave a loop whose last round consumed nothing.
@@ -157,7 +159,7 @@ priv fn emit_node(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut
             }
             if emit_any_look(mut code, mut sets, b, t, off.to_u64(), len.to_u64()) { return }
             if len >= 4 {
-                emit_switch(mut code, mut tables, mut sets, mut b, t, off.to_u64(), len.to_u64())?
+                emit_switch(mut code, mut tables, mut sets, mut b, t, off.to_u64(), len.to_u64(), false)?
                 return
             }
             let exits = Vec.new<u32>()
@@ -290,6 +292,10 @@ priv fn split_for(mode: u8, body_at: u32, exit: u32) -> Inst {
 /// A lookbehind body. Each alternative steps back by its own width, shortest first, as Oniguruma does.
 priv fn emit_behind(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut b: Builder, t: Ast, kid: u32) fails { BadPattern } {
     if t.nodes[kid.to_u64()] is .Alt { off, len } {
+        if len >= 3 {
+            emit_switch(mut code, mut tables, mut sets, mut b, t, off.to_u64(), len.to_u64(), true)?
+            return
+        }
         let exits = Vec.new<u32>()
         let last = (off + len - 1).to_u64()
         for i in off.to_u64()..=last {
@@ -430,19 +436,20 @@ priv fn plain_text(t: Ast, id: u32) -> Option<Span> {
 /// Entries per `Switch`: 128 ASCII bytes, every other byte, end of text.
 const SWITCH_SIZE: u64 = 130
 
-/// Many alternatives: jump straight to the ones that can start with the next byte, keeping their order.
-priv fn emit_switch(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut b: Builder, t: Ast, off: u64, len: u64) fails { BadPattern } {
+/// Many alternatives: jump straight to the ones that can start with the next byte, keeping their order. With `behind`,
+/// they are those of a lookbehind, chosen by the byte they must end with.
+priv fn emit_switch(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut b: Builder, t: Ast, off: u64, len: u64, behind: bool) fails { BadPattern } {
     let table = tables.len()
-    code.push(Inst.Switch { table: table.to_u32() })
+    code.push(if behind { Inst.SwitchBack { table: table.to_u32() } } else { Inst.Switch { table: table.to_u32() } })
     for _ in 0..SWITCH_SIZE { tables.push(NONE) }
     let arms = Vec.new<u32>()
     let exits = Vec.new<u32>()
     let firsts = Vec.new<First>()
     for i in off..(off + len) {
-        let f = first_of(t, sets, t.kids[i])
+        let f = if behind { last_of(t, sets, t.kids[i]) } else { first_of(t, sets, t.kids[i]) }
         firsts.push(if f.open { first_all() } else { f })
         arms.push(here(code))
-        emit_node(mut code, mut tables, mut sets, mut b, t, t.kids[i])?
+        if behind { emit_behind_arm(mut code, mut tables, mut sets, mut b, t, t.kids[i])? } else { emit_node(mut code, mut tables, mut sets, mut b, t, t.kids[i])? }
         exits.push(emit(mut code, Inst.Fail))
     }
     let none = emit(mut code, Inst.Fail)

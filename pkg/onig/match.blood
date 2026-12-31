@@ -234,6 +234,9 @@ priv fn run(p: Pool, line: [u8], entry: u32, at: u64, sub: Subject, mut s: Scrat
                 }
             }
             Inst.Switch { table } => { pc = p.code.tables[table.to_u64() + row_at(line, pos)] }
+            Inst.SwitchBack { table } => {
+                pc = p.code.tables[table.to_u64() + (if pos == 0 { AT_EDGE } else { row_of(line[pos - 1]) })]
+            }
             Inst.Fail => { ok = false }
             Inst.BehindSet { set, to, neg } => {
                 ok = (pos > 0 && step(p.sets, line, set, char_before(line, pos)) > 0) != neg

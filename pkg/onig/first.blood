@@ -183,3 +183,88 @@ priv fn needs_of_pattern(t: Ast, sets: Sets, root: u32) -> [Bits; 3] {
     }
     out
 }
+
+/// First bytes that are not blank, of a match that may start with blanks. `open` as in `first_of`.
+priv fn solid_of(t: Ast, sets: Sets, id: u32) -> First {
+    match t.nodes[id.to_u64()] {
+        Node.Empty => first_none(true)
+        Node.Lit { off, len } => {
+            for i in off.to_u64()..(off + len).to_u64() {
+                if !blank(t.text[i]) { return first_byte(t.text[i]) }
+            }
+            first_none(true)
+        }
+        Node.One { set } => {
+            let f = first_set(sets.all[set.to_u64()])
+            let gap = ascii_of(Table.Space).lo
+            // With no blank in the set this byte settles it; with blanks only, pass over it; with both, anything can come.
+            if f.lo & gap == 0 { f } else if f.lo & ~gap == 0 && f.hi == 0 { First { lo: 0, hi: 0, wide: f.wide, end: false, open: true } } else { first_all() }
+        }
+        Node.Cat { off, len } => {
+            let f = first_none(true)
+            for i in off.to_u64()..(off + len).to_u64() {
+                let k = solid_of(t, sets, t.kids[i])
+                f = first_join(f, k, k.open)
+                if !k.open { break }
+            }
+            f
+        }
+        Node.Alt { off, len } => {
+            let f = first_none(false)
+            for i in off.to_u64()..(off + len).to_u64() {
+                let k = solid_of(t, sets, t.kids[i])
+                f = first_join(f, k, f.open || k.open)
+            }
+            f
+        }
+        Node.Rep { kid, min, max: _, mode: _ } => {
+            let k = solid_of(t, sets, kid)
+            First { open: k.open || min == 0, ..k }
+        }
+        Node.Group { n: _, kid } => solid_of(t, sets, kid)
+        Node.Atomic { kid } => solid_of(t, sets, kid)
+        Node.Look { kid, behind, neg } => {
+            if behind || neg { return first_none(true) }
+            let k = solid_of(t, sets, kid)
+            if k.open { first_none(true) } else { k }
+        }
+        Node.At { place } => if first_place(place).open { first_none(true) } else { first_all() }
+        _ => first_all()
+    }
+}
+
+priv fn solid_of_pattern(t: Ast, sets: Sets, root: u32) -> First {
+    let f = solid_of(t, sets, root)
+    if f.open { first_all() } else { f }
+}
+
+/// Oniguruma's rule for patterns that begin with a greedy `.*` or `.+`: it tries them only where the search starts and,
+/// unless `.` matches newlines, at the start of each later line.
+priv fn dot_start(t: Ast, id: u32) -> Start {
+    match t.nodes[id.to_u64()] {
+        Node.Rep { kid, min, max, mode } => {
+            if max == INF && mode != LAZY && t.nodes[kid.to_u64()] is .One { set } {
+                if set == NOT_NEWLINE { return Start.HereOrLine }
+                if set == ANYTHING { return Start.Here }
+            }
+            if min > 0 { dot_start(t, kid) } else { Start.Anywhere }
+        }
+        Node.Cat { off, len } => {
+            for i in off.to_u64()..(off + len).to_u64() {
+                let s = dot_start(t, t.kids[i])
+                if s != Start.Anywhere || width(t, t.kids[i]).max > 0 { return s }
+            }
+            Start.Anywhere
+        }
+        Node.Alt { off, len } => {
+            let s = dot_start(t, t.kids[off.to_u64()])
+            for i in off.to_u64()..(off + len).to_u64() {
+                if dot_start(t, t.kids[i]) != s { return Start.Anywhere }
+            }
+            s
+        }
+        Node.Group { n: _, kid } => dot_start(t, kid)
+        Node.Atomic { kid } => dot_start(t, kid)
+        _ => Start.Anywhere
+    }
+}

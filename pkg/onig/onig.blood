@@ -13,10 +13,20 @@ pub const NONE: u32 = 4_294_967_295u32
 /// A pattern the engine cannot compile. `at` is a byte offset in the pattern.
 pub struct BadPattern { at: u64, why: str }
 
+/// Where a match may start, seen from where the search starts.
+@derive(Copy, Eq)
+priv enum Start {
+    Anywhere
+    /// Only where the search starts.
+    Here
+    /// Where the search starts, or after a newline.
+    HereOrLine
+}
+
 /// What a search needs to know about one pattern. `entry` is code that skips captures when nothing depends on them;
 /// `full` is the code that records them, run once a match is found.
 @derive(Copy)
-priv struct Pattern { entry: u32, slots: u32, full: u32, full_slots: u32, groups: u32, first: First, before: First, needs: [Bits; 3], at_start: bool, uses_g: bool }
+priv struct Pattern { entry: u32, slots: u32, full: u32, full_slots: u32, groups: u32, first: First, solid: First, before: First, needs: [Bits; 3], start: Start, uses_g: bool, tries: u32, wins: u32 }
 
 /// Every compiled pattern, each stored once. Keep one per tokenizer.
 pub struct Pool {
@@ -30,24 +40,30 @@ pub struct Pool {
 }
 
 /// The last search of a scanner: nothing starts in `from..upto`, and pattern `winner` matches at `upto` unless it is `NONE`.
+/// With `exact` it holds only for a search from `from`.
 @derive(Copy)
-priv struct Memo { line_id: u64, from: u64, upto: u64, winner: u32, allow_a: bool }
+priv struct Memo { line_id: u64, from: u64, upto: u64, winner: u32, allow_a: bool, allow_g: bool, exact: bool }
 
 /// Several patterns searched together; the leftmost match wins, then the lowest index in `ids`.
 pub struct Scanner {
     priv ids: Vec<u32>
     /// Words per bit set of patterns; 0 until the first search builds the tables.
     priv words: u64
-    /// For each byte, the patterns that can start with it, and those that can follow it.
+    /// For each byte, the patterns that can start with it, those that can start with blanks and then it, and those that
+    /// can follow it.
     priv next: Vec<u64>
+    priv solid: Vec<u64>
     priv prev: Vec<u64>
     /// Patterns that can match away from where a search starts.
     priv roaming: Vec<u64>
+    /// Patterns that can match where a search starts and after a newline, but nowhere else.
+    priv by_line: Vec<u64>
     /// Patterns not yet ruled out for line `alive_id` from `alive_from` on.
     priv alive: Vec<u64>
     priv alive_id: Option<u64>
     priv alive_from: u64
     priv uses_g: bool
+    priv uses_start: bool
     priv memo: Option<Memo>
 }
 
@@ -108,10 +124,13 @@ priv fn pool_add(mut p: Pool, source: str) -> u32 fails { BadPattern } {
         full_slots
         groups
         first: first_of_pattern(parsed.0, p.sets, parsed.1)
+        solid: solid_of_pattern(parsed.0, p.sets, parsed.1)
         before: before_of(parsed.0, p.sets, parsed.1)
         needs: needs_of_pattern(parsed.0, p.sets, parsed.1)
-        at_start: leading_place(parsed.0, parsed.1) == .Some(Place.SearchStart)
+        start: if leading_place(parsed.0, parsed.1) == .Some(Place.SearchStart) { Start.Here } else { dot_start(parsed.0, parsed.1) }
         uses_g: mentions(parsed.0, Place.SearchStart)
+        tries: 0
+        wins: 0
     })
     let id = (p.patterns.len() - 1).to_u32()
     p.by_source.insert(source.clone(), id)
@@ -124,12 +143,15 @@ pub fn Scanner.new(move ids: Vec<u32>) -> Scanner {
         ids: move ids
         words: 0
         next: Vec.new<u64>()
+        solid: Vec.new<u64>()
         prev: Vec.new<u64>()
         roaming: Vec.new<u64>()
+        by_line: Vec.new<u64>()
         alive: Vec.new<u64>()
         alive_id: .None
         alive_from: 0
         uses_g: false
+        uses_start: false
         memo: .None
     }
 }
@@ -146,10 +168,10 @@ pub fn Scanner.find(mut s: Scanner, mut pool: Pool, line: [u8], line_id: u64, st
     if s.ids.len() == 0 || start > line.len() || line.len() >= NONE.to_u64() { return .None }
     if s.words == 0 { build(mut s, pool) }
     let sub = Subject { start, allow_a, allow_g }
-    // With \G allowed the answer depends on where the search starts, so it is not remembered.
-    let steady = !(s.uses_g && allow_g)
+    // The answer may depend on where the search starts: then it is remembered for that place only.
+    let exact = s.uses_start || (s.uses_g && allow_g)
     let from = start
-    if steady && s.memo is .Some(m) && m.line_id == line_id && m.allow_a == allow_a && m.from <= start && start <= m.upto {
+    if s.memo is .Some(m) && m.line_id == line_id && m.allow_a == allow_a && (m.from == start && m.allow_g == allow_g || !m.exact && !exact && m.from <= start && start <= m.upto) {
         if m.winner == NONE { return .None }
         capture(pool, line, s.ids[m.winner.to_u64()], m.upto, sub, mut scratch, mut caps)
         return .Some(m.winner.to_u64())
@@ -165,11 +187,15 @@ pub fn Scanner.find(mut s: Scanner, mut pool: Pool, line: [u8], line_id: u64, st
     }
     let at = from
     let before = if at == 0 { AT_EDGE } else { row_of(line[at - 1]) }
+    // The next byte that is not blank, at or after `at`.
+    let solid_at = at
     while true {
         let after = if at < line.len() { row_of(line[at]) } else { AT_EDGE }
+        while solid_at < line.len() && blank(line[solid_at]) { solid_at += 1 }
+        let solid = if solid_at < line.len() { row_of(line[solid_at]) } else { AT_EDGE }
         for w in 0..s.words {
-            let may = s.next[after * s.words + w] & s.prev[before * s.words + w] & s.alive[w]
-            if at != start || !allow_g { may &= s.roaming[w] }
+            let may = s.next[after * s.words + w] & s.prev[before * s.words + w] & s.solid[solid * s.words + w] & s.alive[w]
+            if at != start { may &= if before == NEWLINE_ROW { s.roaming[w] | s.by_line[w] } else { s.roaming[w] } }
             while may != 0 {
                 let bit = may.trailing_zeros()
                 may &= may - 1
@@ -179,13 +205,17 @@ pub fn Scanner.find(mut s: Scanner, mut pool: Pool, line: [u8], line_id: u64, st
                     s.alive[w] &= ~(1u64 << bit)
                     continue
                 }
-                let .Some(end) = matches(pool, line, pat.entry, pat.slots, at, sub, mut scratch) else { continue }
-                if steady { s.memo = .Some(Memo { line_id, from, upto: at, winner: i.to_u32(), allow_a }) }
-                if pat.groups == 0 {
-                    caps.push(Span { lo: at.to_u32(), hi: end.to_u32() })
+                // A pattern that mostly matches when tried records its captures at once, instead of running twice.
+                let id = s.ids[i]
+                pool.patterns[id.to_u64()].tries = pat.tries + 1
+                if pat.wins > pat.tries / 2 {
+                    if !capture(pool, line, id, at, sub, mut scratch, mut caps) { continue }
                 } else {
-                    capture(pool, line, s.ids[i], at, sub, mut scratch, mut caps)
+                    let .Some(end) = matches(pool, line, pat.entry, pat.slots, at, sub, mut scratch) else { continue }
+                    if pat.groups == 0 { caps.push(Span { lo: at.to_u32(), hi: end.to_u32() }) } else { capture(pool, line, id, at, sub, mut scratch, mut caps) }
                 }
+                pool.patterns[id.to_u64()].wins = pat.wins + 1
+                s.memo = .Some(Memo { line_id, from, upto: at, winner: i.to_u32(), allow_a, allow_g, exact })
                 return .Some(i)
             }
         }
@@ -194,14 +224,20 @@ pub fn Scanner.find(mut s: Scanner, mut pool: Pool, line: [u8], line_id: u64, st
         at += 1
         // Matches start between characters only.
         while at < line.len() && line[at] & 0xC0 == 0x80 { at += 1 }
+        if solid_at < at { solid_at = at }
     }
-    if steady { s.memo = .Some(Memo { line_id, from, upto: line.len() + 1, winner: NONE, allow_a }) }
+    s.memo = .Some(Memo { line_id, from, upto: line.len() + 1, winner: NONE, allow_a, allow_g, exact })
     .None
 }
 
 /// Rows of the byte tables: 128 ASCII bytes, every other byte, and the edge of the text.
 priv const ROWS: u64 = 130
 priv const AT_EDGE: u64 = 129
+const NEWLINE_ROW: u64 = 10
+
+/// The ASCII characters that `\s` matches.
+@inline
+priv fn blank(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
 
 @inline
 priv fn row_of(b: u8) -> u64 { if b < 0x80 { b.to_u64() } else { 128 } }
@@ -212,8 +248,10 @@ priv fn row_in(f: First, row: u64) -> bool { if row < 128 { first_has(f, row.to_
 priv fn build(mut s: Scanner, pool: Pool) {
     s.words = (s.ids.len() + 63) / 64
     s.next = Vec.filled<u64>(ROWS * s.words, 0u64)
+    s.solid = Vec.filled<u64>(ROWS * s.words, 0u64)
     s.prev = Vec.filled<u64>(ROWS * s.words, 0u64)
     s.roaming = Vec.filled<u64>(s.words, 0u64)
+    s.by_line = Vec.filled<u64>(s.words, 0u64)
     s.alive = Vec.filled<u64>(s.words, ~0u64)
     for i in 0..s.ids.len() {
         let pat = pool.patterns[s.ids[i].to_u64()]
@@ -221,9 +259,15 @@ priv fn build(mut s: Scanner, pool: Pool) {
         let bit = 1u64 << (i % 64)
         for row in 0..ROWS {
             if row_in(pat.first, row) { s.next[row * s.words + w] |= bit }
+            if row_in(pat.solid, row) { s.solid[row * s.words + w] |= bit }
             if row_in(pat.before, row) { s.prev[row * s.words + w] |= bit }
         }
-        if !pat.at_start { s.roaming[w] |= bit }
+        match pat.start {
+            Start.Anywhere => { s.roaming[w] |= bit }
+            Start.Here => {}
+            Start.HereOrLine => { s.by_line[w] |= bit }
+        }
+        if !pat.uses_g && pat.start != Start.Anywhere { s.uses_start = true }
         if pat.uses_g { s.uses_g = true }
     }
 }
@@ -270,10 +314,10 @@ priv fn matches(p: Pool, line: [u8], entry: u32, slots: u32, at: u64, sub: Subje
     end
 }
 
-/// Fill `caps` for a pattern known to match at `at`.
-priv fn capture(p: Pool, line: [u8], id: u32, at: u64, sub: Subject, mut s: Scratch, mut caps: Vec<Span>) {
+/// Match pattern `id` at `at` and fill `caps`. Returns false, leaving them alone, when it does not match.
+priv fn capture(p: Pool, line: [u8], id: u32, at: u64, sub: Subject, mut s: Scratch, mut caps: Vec<Span>) -> bool {
     let pat = p.patterns[id.to_u64()]
-    let .Some(end) = go(p, line, pat.full, pat.full_slots, at, sub, mut s) else { return }
+    let .Some(end) = go(p, line, pat.full, pat.full_slots, at, sub, mut s) else { return false }
     caps.push(Span { lo: at.to_u32(), hi: end.to_u32() })
     for g in 1..(pat.groups.to_u64() + 1) {
         let lo = s.slots[g * 2]
@@ -281,4 +325,5 @@ priv fn capture(p: Pool, line: [u8], id: u32, at: u64, sub: Subject, mut s: Scra
         caps.push(if lo == NONE || hi == NONE { Span { lo: NONE, hi: NONE } } else { Span { lo, hi } })
     }
     clear_slots(mut s)
+    true
 }
