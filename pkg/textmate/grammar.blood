@@ -48,6 +48,8 @@ struct Context<M> {
     last_end: u64 = 0u64
     line: Vec<u8> = []
     line_count: u64 = 0u64
+    /// How many captures are being tokenized inside each other.
+    depth: u64 = 0u64
     spare: Vec<Vec<onig.Span>> = []
     local: Vec<LocalScope> = []
     while_frames: Vec<u32> = []

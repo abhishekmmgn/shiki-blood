@@ -1,0 +1,59 @@
+/// Several searches of one line with one scanner, and where patterns starting with `.*` are tried.
+namespace onig
+
+/// One search: where it starts, and whether `\A` and `\G` may match.
+@derive(Copy)
+struct Ask { start: u64, a: bool, g: bool }
+
+/// The whole match of each search as `lo-hi`, or "none", all on the same line with the same scanner.
+fn asked(pattern: str, line: str, asks: Vec<Ask>) -> str {
+    let pool = Pool.new()
+    let id = pool.intern(pattern) catch { BadPattern { .. } => return "bad" }
+    let s = Scanner.new([id])
+    let scratch = Scratch.new()
+    let caps = Vec.new<Span>()
+    let out = ""
+    for ask in asks {
+        if s.find(mut pool, line, 1, ask.start, ask.a, ask.g, mut scratch, mut caps) is .Some(_) {
+            if caps.len() == 0 { out.push("empty ") } else { out.push("${caps[0].lo}-${caps[0].hi} ") }
+        } else {
+            out.push("none ")
+        }
+    }
+    out
+}
+
+test "a pattern ruled out further on is tried again nearer the start" {
+    assert asked("(?:\\G|z)foo", "xfoo z", [Ask { start: 0, a: true, g: true }, Ask { start: 1, a: true, g: true }]) == "none 1-4 "
+    assert asked("(?:\\A|z)foo", "foo z", [Ask { start: 0, a: false, g: true }, Ask { start: 0, a: true, g: true }]) == "none 0-3 "
+}
+
+test "an answer that depends on the start is not used for another start" {
+    assert asked("(?<=a).*(?:c|\\G)", "xabc", [Ask { start: 0, a: true, g: false }, Ask { start: 2, a: true, g: false }]) == "none 2-4 "
+}
+
+// Where a later match is found depends on the step limit, which Oniguruma counts differently.
+test "running out of steps while capturing never gives a match without a place" {
+    assert asked("(?:((a)|a)+b|a+)", "aaaaaaaaaaaaaaaaaaaaaaaaa", [Ask { start: 0, a: true, g: true }]) != "empty "
+}
+
+// Expected values from vscode-oniguruma 1.7.0.
+test "a leading .* with a back reference is tried everywhere" {
+    assert one("(.+)\\1", "abb") == "0: 1-3 1-2"
+    assert one("(?m)(.+)\\1", "abb") == "0: 1-3 1-2"
+    assert one("(?<x>.+)\\k<x>", "abb") == "0: 1-3 1-2"
+    assert one("(.*)a\\1", "baaa") == "0: 1-4 1-2"
+}
+
+test "a leading (?m).* after a condition is tried everywhere, but not after a positive lookahead" {
+    assert one("(?m)(?<=a).*c", "xabc") == "0: 2-4"
+    assert one("(?m)(?!a).*b", "ab") == "0: 1-2"
+    assert one("(?m)\\b.*b", " xb") == "0: 1-3"
+    assert one("(?m)(\\b).*b", " xb") == "0: 1-3 1-1"
+    assert shown(["(?m)(?<!a).*b"], "axb", 1) == "0: 2-3"
+    assert one("(?m)(?=x).*b", "axb") == "none"
+    assert one("(?m)(?!a)(?=x).*b", "axb") == "none"
+    assert one("(?<=a).*c", "bac") == "none"
+    assert one("(?!a).*b", "ab") == "none"
+    assert one("\\b.*b", " xb") == "none"
+}

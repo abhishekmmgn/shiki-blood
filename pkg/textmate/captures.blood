@@ -78,6 +78,9 @@ priv fn handle_captures<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u
     close_captures(mut cx, mut g, base, 18_446_744_073_709_551_615u64)
 }
 
+/// Captures nested deeper than this come from a rule that captures itself; vscode-textmate throws a RangeError then.
+const MAX_DEPTH: u64 = 200
+
 /// Run the capture's own patterns over its text, on a stack that is discarded afterwards.
 priv fn retokenize<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], line_id: u64, is_first: bool, frame: u32, capture: u32, caps: Vec<onig.Span>, index: u64) fails { PatternError } {
     let lo = caps[index].lo.to_u64()
@@ -97,7 +100,12 @@ priv fn retokenize<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], l
     })
     cx.line_count += 1
     let start = LineStart { top, pos: lo, anchor: 18_446_744_073_709_551_615u64, is_first: is_first && lo == 0u64 }
+    if cx.depth == MAX_DEPTH {
+        fail PatternError { pattern: g.build.rules[g.build.rules[capture].retokenize].source.clone(), at: 0u64, why: "its captures run it again without end" }
+    }
+    cx.depth += 1
     let _ = tokenize_string(mut cx, mut g, line[0u64..hi], cx.line_count, start, false)?
+    cx.depth -= 1
     let _ = line_id
 }
 

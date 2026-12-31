@@ -102,7 +102,10 @@ priv fn patch(mut code: Vec<Inst>, at: u32, i: Inst) { code[at.to_u64()] = i }
 
 /// Whether matching depends on what groups captured, so that captures can never be left out.
 priv fn needs_captures(t: Ast) -> bool {
-    if t.called.len() > 0 { return true }
+    t.called.len() > 0 || has_backref(t)
+}
+
+priv fn has_backref(t: Ast) -> bool {
     for n in t.nodes {
         if n is .Backref { n: _, fold: _ } { return true }
     }

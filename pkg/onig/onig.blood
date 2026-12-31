@@ -29,7 +29,15 @@ priv enum Start {
 priv struct Pattern { entry: u32, slots: u32, full: u32, full_slots: u32, groups: u32, tries: u32, wins: u32 }
 
 /// What a scanner's tables are built from.
-priv struct Shape { first: First, solid: First, before: First, start: Start, uses_g: bool }
+priv struct Shape {
+    first: First
+    solid: First
+    before: First
+    start: Start
+    uses_g: bool
+    /// Whether every match begins with `\G`.
+    g_first: bool
+}
 
 /// Every compiled pattern, each stored once. Keep one per tokenizer.
 pub struct Pool {
@@ -155,11 +163,13 @@ priv fn pool_add(mut p: Pool, source: str) -> u32 fails { BadPattern } {
     while p.code.insts[entry.to_u64()] is .BehindSet { set, to, neg: _ } && to == NONE && p.sets.all[set.to_u64()].wide != WIDE_LOOK { entry += 1 }
     p.patterns.push(Pattern { entry, slots, full, full_slots, groups, tries: 0, wins: 0 })
     p.needs.push(needs_of_pattern(parsed.0, p.sets, parsed.1))
+    let g_first = leading_place(parsed.0, parsed.1) == .Some(Place.SearchStart)
     p.shapes.push(Shape {
         first: first_of_pattern(parsed.0, p.sets, parsed.1)
         solid: solid_of_pattern(parsed.0, p.sets, parsed.1)
         before: before_of(parsed.0, p.sets, parsed.1)
-        start: if leading_place(parsed.0, parsed.1) == .Some(Place.SearchStart) { Start.Here } else { dot_start(parsed.0, parsed.1) }
+        start: if g_first { Start.Here } else if has_backref(parsed.0) { Start.Anywhere } else { dot_start(parsed.0, parsed.1) }
+        g_first
         uses_g: mentions(parsed.0, Place.SearchStart)
     })
     let id = (p.patterns.len() - 1).to_u32()
@@ -204,7 +214,7 @@ pub fn Scanner.find(mut s: Scanner, mut pool: Pool, line: [u8], line_id: u64, st
     let from = start
     if s.memo is .Some(m) && m.line_id == line_id && m.allow_a == allow_a && (m.from == start && m.allow_g == allow_g || !m.exact && !exact && m.from <= start && start <= m.upto) {
         if m.winner == NONE { return .None }
-        capture(pool, line, s.ids[m.winner.to_u64()], m.upto, sub, mut scratch, mut caps)
+        if !capture(pool, line, s.ids[m.winner.to_u64()], m.upto, sub, mut scratch, mut caps) { return .None }
         return .Some(m.winner.to_u64())
     }
     if pool.seen_id != .Some(line_id) {
@@ -233,7 +243,9 @@ pub fn Scanner.find(mut s: Scanner, mut pool: Pool, line: [u8], line_id: u64, st
                 let i = w * 64 + bit
                 let id = s.ids[i]
                 if !meets(pool.needs[id.to_u64()], pool.seen[at]) {
+                    // Ruled out from here on, not before: an earlier search start clears `alive` again.
                     s.alive[w] &= ~(1u64 << bit)
+                    s.alive_from = at
                     continue
                 }
                 // A pattern that mostly matches when tried records its captures at once, instead of running twice.
@@ -243,7 +255,12 @@ pub fn Scanner.find(mut s: Scanner, mut pool: Pool, line: [u8], line_id: u64, st
                     if !capture(pool, line, id, at, sub, mut scratch, mut caps) { continue }
                 } else {
                     let .Some(end) = matches(pool, line, pat.entry, pat.slots, at, sub, mut scratch) else { continue }
-                    if pat.groups == 0 { caps.push(Span { lo: at.to_u32(), hi: end.to_u32() }) } else { capture(pool, line, id, at, sub, mut scratch, mut caps) }
+                    if pat.groups == 0 {
+                        caps.push(Span { lo: at.to_u32(), hi: end.to_u32() })
+                    } else if !capture(pool, line, id, at, sub, mut scratch, mut caps) {
+                        // Capturing takes more steps, and ran out of them.
+                        continue
+                    }
                 }
                 pool.patterns[id.to_u64()].wins = pat.wins + 1
                 s.memo = .Some(Memo { line_id, from, upto: at, winner: i.to_u32(), allow_a, allow_g, exact })
@@ -298,7 +315,8 @@ priv fn build(mut s: Scanner, pool: Pool) {
             Start.Here => {}
             Start.HereOrLine => { s.by_line[w] |= bit }
         }
-        if !pool.shapes[id].uses_g && pool.shapes[id].start != Start.Anywhere { s.uses_start = true }
+        // With `\G` first a pattern cannot match at all unless `\G` may, and then `uses_g` counts.
+        if !pool.shapes[id].g_first && pool.shapes[id].start != Start.Anywhere { s.uses_start = true }
         if pool.shapes[id].uses_g { s.uses_g = true }
     }
 }

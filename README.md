@@ -24,7 +24,8 @@ Shiki 4.8.3 with test files, not included here, in `reference` or where `SHIKI_R
 
 Not ported: other languages and themes, transformers, dual themes, and the integrations. The regex engine does not support
 self-referring groups and differs in a few rare cases: `(?i)` back references to non-ASCII text, some variable-length
-lookbehinds, some groups that match nothing inside counted repeats, `ß` = `ss`, and lines that contain U+FFFF.
+lookbehinds, some groups that match nothing inside counted repeats, `(?m).*` in alternatives of which only some begin with a
+condition, `ß` = `ss`, and lines that contain U+FFFF.
 None of the 10 languages reaches these.
 
 ## License

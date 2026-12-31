@@ -166,3 +166,15 @@ test "rules that only include each other end cleanly" {
     assert out[1].lo == 1u32
     assert out[1].foreground() != out[0].foreground()
 }
+
+test "a capture that runs its own rule again is an error, not a crash" {
+    let r = Registry.new("#ffffff", "#000000", [])
+    r.add_grammar(r##"{"scopeName":"source.loop","patterns":[{"match":"a","captures":{"0":{"patterns":[{"include":"$self"}]}}}]}"##)?
+    let g = r.grammar("source.loop") ?? 99u64
+    let out: Vec<LineToken> = []
+    let refused = false
+    let _ = r.append_line(g, "a", State.initial(), mut out) catch { PatternError { .. } => { refused = true; State.initial() } }
+    assert refused
+    // The registry still works afterwards.
+    let _ = r.append_line(g, "b", State.initial(), mut out)?
+}

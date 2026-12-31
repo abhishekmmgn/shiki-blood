@@ -199,6 +199,7 @@ priv fn run_line<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], sta
     cx.local.clear()
     cx.last_end = 0
     cx.line_count += 1
+    cx.depth = 0
     let start = LineStart { top, pos: 0u64, anchor: 18_446_744_073_709_551_615u64, is_first: state.is_initial() }
     let end = tokenize_string(mut cx, mut g, text, cx.line_count, start, true)?
     finish_tokens(mut cx, mut g, end, text.len())

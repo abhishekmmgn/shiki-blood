@@ -233,7 +233,9 @@ priv fn solid_of_pattern(t: Ast, sets: Sets, root: u32) -> First {
 }
 
 /// Oniguruma's rule for patterns that begin with a greedy `.*` or `.+`: it tries them only where the search starts and,
-/// unless `.` matches newlines, at the start of each later line.
+/// unless `.` matches newlines, at the start of each later line. The caller leaves out patterns with back references, as
+/// Oniguruma does. With `(?m)`, a condition before the `.*` lifts the rule unless it is a positive lookahead.
+/// Known gap: alternatives of which only some begin with such a condition.
 priv fn dot_start(t: Ast, id: u32) -> Start {
     match t.nodes[id.to_u64()] {
         Node.Rep { kid, min, max, mode } => {
@@ -244,8 +246,14 @@ priv fn dot_start(t: Ast, id: u32) -> Start {
             if min > 0 { dot_start(t, kid) } else { Start.Anywhere }
         }
         Node.Cat { off, len } => {
+            let before = Lead.Nothing
             for i in off.to_u64()..(off + len).to_u64() {
                 let s = dot_start(t, t.kids[i])
+                if s == Start.Here && before == Lead.Condition { return Start.Anywhere }
+                if before != Lead.Lookahead {
+                    let l = lead_of(t, t.kids[i])
+                    if l != Lead.Nothing { before = l }
+                }
                 if s != Start.Anywhere || width(t, t.kids[i]).max > 0 { return s }
             }
             Start.Anywhere
@@ -260,5 +268,35 @@ priv fn dot_start(t: Ast, id: u32) -> Start {
         Node.Group { n: _, kid } => dot_start(t, kid)
         Node.Atomic { kid } => dot_start(t, kid)
         _ => Start.Anywhere
+    }
+}
+
+/// What an item that matches no text asks for.
+@derive(Copy, Eq)
+priv enum Lead { Nothing, Condition, Lookahead }
+
+priv fn lead_of(t: Ast, id: u32) -> Lead {
+    match t.nodes[id.to_u64()] {
+        Node.At { place: _ } => Lead.Condition
+        Node.Look { kid: _, behind, neg } => if behind || neg { Lead.Condition } else { Lead.Lookahead }
+        Node.Group { n: _, kid } => lead_of(t, kid)
+        Node.Atomic { kid } => lead_of(t, kid)
+        Node.Cat { off, len } => {
+            let found = Lead.Nothing
+            for i in off.to_u64()..(off + len).to_u64() {
+                let l = lead_of(t, t.kids[i])
+                if l == Lead.Lookahead { return l }
+                if l != Lead.Nothing { found = l }
+            }
+            found
+        }
+        Node.Alt { off, len } => {
+            let first = lead_of(t, t.kids[off.to_u64()])
+            for i in off.to_u64()..(off + len).to_u64() {
+                if lead_of(t, t.kids[i]) != first { return Lead.Condition }
+            }
+            first
+        }
+        _ => Lead.Nothing
     }
 }
