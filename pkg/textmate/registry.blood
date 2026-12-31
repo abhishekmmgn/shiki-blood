@@ -166,7 +166,6 @@ priv fn run_line<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], sta
     text.clear()
     text.push_bytes(line)
     text.push('\n')
-    std.mem.swap(mut cx.tokens, mut out)
     cx.tokens.clear()
     cx.local.clear()
     cx.last_end = 0
@@ -174,7 +173,7 @@ priv fn run_line<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], sta
     let start = LineStart { top, pos: 0u64, anchor: 18_446_744_073_709_551_615u64, is_first: state.is_initial() }
     let end = tokenize_string(mut cx, mut g, text, cx.line_count, start, true)?
     finish_tokens(mut cx, mut g, end, text.len())
-    std.mem.swap(mut cx.tokens, mut out)
+    out.append_copy(cx.tokens)
     cx.line = move text
     states_save(mut cx.states, cx.frames, end, mut cx.chain)
 }
@@ -183,5 +182,11 @@ priv fn run_line<M: Matcher>(mut cx: Context<M>, mut g: Grammar, line: [u8], sta
 ///
 /// Shiki does not call this for an empty line: it emits no tokens and keeps the state.
 pub fn Registry.tokenize_line<M: Matcher>(mut r: Registry<M>, grammar: u64, line: [u8], state: State, mut out: Vec<LineToken>) -> State fails { PatternError } {
+    out.clear()
+    run_line(mut r.cx, mut r.grammars[grammar], line, state, mut out)?
+}
+
+/// `tokenize_line`, but adding the tokens to the end of `out`, so one list can serve a whole file.
+pub fn Registry.append_line<M: Matcher>(mut r: Registry<M>, grammar: u64, line: [u8], state: State, mut out: Vec<LineToken>) -> State fails { PatternError } {
     run_line(mut r.cx, mut r.grammars[grammar], line, state, mut out)?
 }

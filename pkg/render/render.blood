@@ -14,8 +14,10 @@ pub struct Theme {
 /// One entry of a theme's `colorReplacements`: the color `from` is written as `to`.
 pub struct Replacement { from: str, to: str }
 
-/// Tokens of one source line: `lo..hi` is the line's byte range in the source, without its line ending.
-pub struct Line { lo: u32, hi: u32, tokens: Vec<textmate.LineToken> }
+/// One source line: `lo..hi` is its byte range in the source, without its line ending, and `first..last`
+/// its range in the file's token list.
+@derive(Copy)
+pub struct Line { lo: u32, hi: u32, first: u32 = 0u32, last: u32 = 0u32 }
 
 /// Shiki's `applyColorReplacements`: looks the lowercased color up, and keeps it if there is no entry.
 pub fn Theme.replace_color(t: Theme, color: str) -> str {
@@ -40,17 +42,23 @@ pub fn Theme.token_color(t: Theme, colors: [str], index: u64) -> str {
 /// The returned lines have no tokens.
 pub fn split_lines(src: [u8]) -> Vec<Line> {
     let lines: Vec<Line> = []
+    split_lines_into(src, mut lines)
+    lines
+}
+
+/// `split_lines` into a list that is reused from file to file; its old contents are dropped.
+pub fn split_lines_into(src: [u8], mut lines: Vec<Line>) {
+    lines.clear()
     let start: u64 = 0
     loop {
         let nl = std.bytes.find_byte(src, start, src.len(), '\n')
         let end = if nl < src.len() && nl > start && src[nl - 1] == '\r' { nl - 1 } else { nl }
-        lines.push(Line { lo: start.to_u32(), hi: end.to_u32(), tokens: [] })
+        lines.push(Line { lo: start.to_u32(), hi: end.to_u32() })
         if nl == src.len() {
             break
         }
         start = nl + 1
     }
-    lines
 }
 
 /// Whether Shiki treats the language as plain text, which is never tokenized.
