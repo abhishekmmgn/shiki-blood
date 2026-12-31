@@ -70,6 +70,8 @@ priv struct Builder {
     captures: bool
     slots: u32
     first_inst: u64
+    /// Nodes emitted, counted because repeats of nothing emit no code.
+    steps: u64
     /// Address of each called group's body, and the calls still waiting for it.
     subs: Vec<Span>
     waiting: Vec<Span>
@@ -98,7 +100,7 @@ priv fn needs_captures(t: Ast) -> bool {
 /// Emit a whole pattern. Returns its slot count: two per group with captures, then one per loop that needs one.
 priv fn emit_pattern(mut c: Code, mut sets: Sets, t: Ast, root: u32, text_base: u32, captures: bool) -> u32 fails { BadPattern } {
     let from = c.insts.len()
-    let b = Builder { text_base, captures, slots: if captures { (t.groups + 1) * 2 } else { 0 }, first_inst: from, subs: Vec.new<Span>(), waiting: Vec.new<Span>() }
+    let b = Builder { text_base, captures, slots: if captures { (t.groups + 1) * 2 } else { 0 }, first_inst: from, steps: 0, subs: Vec.new<Span>(), waiting: Vec.new<Span>() }
     emit_node(mut c.insts, mut c.tables, mut sets, mut b, t, root)?
     c.insts.push(Inst.Match)
     for w in b.waiting {
@@ -138,7 +140,8 @@ priv fn single(mut sets: Sets, t: Ast, id: u32, captures: bool) -> Option<u32> {
 }
 
 priv fn emit_node(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut b: Builder, t: Ast, id: u32) fails { BadPattern } {
-    if code.len() - b.first_inst > MAX_CODE { fail BadPattern { at: 0, why: "repeats expand to too much code" } }
+    b.steps += 1
+    if code.len() - b.first_inst > MAX_CODE || b.steps > MAX_CODE { fail BadPattern { at: 0, why: "repeats expand to too much code" } }
     match t.nodes[id.to_u64()] {
         Node.Empty => {}
         Node.Lit { off, len } => { code.push(Inst.Text { off: off + b.text_base, len }) }

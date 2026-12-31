@@ -117,3 +117,29 @@ test "many alternatives keep their order" {
     assert one("(?:a|ab|abc|b)$", "abc") == "0: 0-3"
     assert one("(?:x|y||z|w)b", "zb") == "0: 0-2"
 }
+
+test "an exact count followed by ? is optional, a range is lazy" {
+    assert one("^a{2}?$", "a") == "none"
+    assert one("^a{2}?$", "aa") == "0: 0-2"
+    assert one("^a{2,2}?$", "") == "none"
+}
+
+test "class members that are easy to misread" {
+    assert one("[[:xdigit:]]", "xa") == "0: 1-2"
+    assert one("[\\H]", "fg") == "0: 1-2"
+    assert one("[#-&&b]", "$$b") == "none"
+    assert one("(?i)[À-Æ]", "à") == "0: 0-2"
+    assert one("(?x) a + # one or more", "aa") == "0: 0-2"
+}
+
+test "refuses what it does not support instead of guessing" {
+    for p in ["\\p{alpha", "a\\Kb", "\\R", "\\X", "\\k<0>", "\\k<4294967297>", "[[:graph:]]", "(?:(?<a>x)|(?<a>y))\\k<a>"] { assert one(p, "a") == "bad" }
+    assert one("(?:){10000}{10000}{10000}", "a") == "bad"
+    let long = "a"
+    for _ in 0..10_000 { long.push("{1,1}") }
+    assert one(long, "a") == "bad"
+}
+
+test "groups that call each other for ever give up" {
+    assert one("(\\g<2>)(\\g<1>)", "a") == "none"
+}

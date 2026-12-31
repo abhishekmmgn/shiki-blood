@@ -19,6 +19,9 @@ priv struct CallFrame { back_to: u32, pos: u32, parent: u32 }
 /// Backtracking steps allowed per attempt, the same as Oniguruma's default retry limit.
 priv const MAX_BACKTRACKS: u64 = 10_000_000
 
+/// Calls of groups (`\g<name>`) allowed per attempt.
+priv const MAX_CALLS: u64 = 1_000_000
+
 /// Where a search runs.
 @derive(Copy)
 priv struct Subject { start: u64, allow_a: bool, allow_g: bool }
@@ -275,6 +278,11 @@ priv fn run(p: Pool, line: [u8], entry: u32, at: u64, sub: Subject, mut s: Scrat
                 pc += 1
             }
             Inst.Call { to } => {
+                // A group that calls itself without using up text never ends.
+                if s.calls.len() >= MAX_CALLS {
+                    while s.stack.len() > 0 { abandon(mut s) }
+                    return .None
+                }
                 s.calls.push(CallFrame { back_to: pc + 1, pos: pos.to_u32(), parent: s.slots[s.call_slot] })
                 set_slot(mut s, s.call_slot.to_u32(), (s.calls.len() - 1).to_u32())
                 pc = to

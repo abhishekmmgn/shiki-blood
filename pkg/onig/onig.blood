@@ -71,6 +71,21 @@ pub fn Pool.new() -> Pool {
 /// Compile `source`, or return the id it already has. Replace `\z` before calling; leave `\A` and `\G` in.
 pub fn Pool.intern(mut p: Pool, source: str) -> u32 fails { BadPattern } {
     if p.by_source.get_view_str(source) is .Some(id) { return id }
+    let insts = p.code.insts.len()
+    let text = p.code.text.len()
+    let tables = p.code.tables.len()
+    pool_add(mut p, source) catch {
+        BadPattern { at, why } => {
+            // Leave nothing of a refused pattern behind.
+            p.code.insts.truncate(insts)
+            p.code.text.truncate(text)
+            p.code.tables.truncate(tables)
+            fail BadPattern { at, why }
+        }
+    }
+}
+
+priv fn pool_add(mut p: Pool, source: str) -> u32 fails { BadPattern } {
     let parsed = parse(source, mut p.sets)?
     let groups = parsed.0.groups
     let text_base = p.code.text.len().to_u32()
@@ -115,7 +130,7 @@ pub fn Scanner.new(move ids: Vec<u32>) -> Scanner {
     }
 }
 
-/// Search `line` from byte `start`. Returns the index (in the scanner, not the pool) of the winning pattern and
+/// Search `line`, which must be valid UTF-8, from byte `start`. Returns the index (in the scanner, not the pool) of the winning pattern and
 /// fills `caps`, where `caps[0]` is the whole match and `caps.len()` is the group count plus one.
 ///
 /// `\A` matches at byte 0 when `allow_a`, `\G` matches at `start` when `allow_g`; otherwise they never match.
@@ -123,7 +138,7 @@ pub fn Scanner.new(move ids: Vec<u32>) -> Scanner {
 /// to an earlier id is fine as long as it still names the same contents.
 pub fn Scanner.find(mut s: Scanner, mut pool: Pool, line: [u8], line_id: u64, start: u64, allow_a: bool, allow_g: bool, mut scratch: Scratch, mut caps: Vec<Span>) -> Option<u64> {
     caps.clear()
-    if s.ids.len() == 0 || start > line.len() { return .None }
+    if s.ids.len() == 0 || start > line.len() || line.len() >= NONE.to_u64() { return .None }
     if s.words == 0 { build(mut s, pool) }
     let sub = Subject { start, allow_a, allow_g }
     // With \G allowed the answer depends on where the search starts, so it is not remembered.
