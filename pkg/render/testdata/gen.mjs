@@ -136,6 +136,24 @@ for (const [lang, ext] of Object.entries(extension)) {
   }
 }
 
+// A leading byte order mark stays in the source.
+for (const [name, code, lang] of [['bom', '\ufeffconst x = 1\nconst y = 2\n', 'typescript'], ['bomText', '\ufeff# t\n', 'text'], ['bomOnly', '\ufeff', 'typescript'], ['bomSpace', '\ufeff  x\n\ufeff', 'python']]) {
+  for (const theme of Object.keys(themes))
+    inputs.push({ name, code, lang, theme })
+}
+// A theme that is not a string: `--no-theme`, `--theme` alone, `--theme 007`. Keyed "".
+names[''] = false
+for (const [name, [code, lang]] of Object.entries(basic))
+  inputs.push({ name, code, lang, theme: '' })
+{
+  const t = normalizeTheme(false)
+  normalized.push({
+    theme: '', name: t.name ?? '', dark: t.type === 'dark', fg: t.fg, bg: t.bg,
+    settings: t.settings.map(s => ({ scopes: splitScope(s.scope), fontStyle: s.settings.fontStyle ?? null, foreground: s.settings.foreground ?? null, background: s.settings.background ?? null })),
+    replacements: Object.entries(t.colorReplacements),
+  })
+}
+
 const cases = []
 for (const { name, code, lang, theme } of inputs) {
   const id = names[theme]
@@ -219,15 +237,15 @@ function original(args) {
   const { options, args: files } = cli.parse(['node', 'shiki', ...args])
   console.info = log
   const { theme, lang } = options
-  const badTheme = typeof theme !== 'string'
   const badLang = !!lang && typeof lang !== 'string'
   return {
-    theme: Array.isArray(theme) ? null : String(theme),
+    theme: typeof theme === 'string' ? theme : '',
     lang: typeof lang === 'string' && lang ? lang : null,
     html: options.format === 'html',
     flags: [!!options.listThemes, !!options.listLangs, !!options.help, !!options.version],
-    files: files.map(String),
-    bad: badLang ? 'lang' : badTheme ? 'theme' : null,
+    // A number among the files makes the original fail, so what the files are no longer matters.
+    files: files.every(f => typeof f === 'string') ? files : null,
+    bad: badLang ? 'lang' : files.some(f => typeof f !== 'string') ? 'file' : null,
   }
 }
 const words = ['--theme', '--lang', '--format', '--list-themes', '--list-langs', '--listThemes', '--help', '--version', '-h', '-v', '-hv', '-x', '--', '-', '--no-theme', '--no-lang', '--no-help', '--no-list-langs', '--theme=github-light', '--theme=', '--lang=ts', '--lang=', '--format=html', '--help=false', '--help=true', '--version=', '--list-themes=x', '-h=false', '--unknown', '--unknown=1', '---theme', '-theme', 'a.ts', 'b.py', 'html', 'ansi', 'true', 'false', '', 'vitesse-dark']
@@ -237,6 +255,25 @@ const cliCases = [
 ].map(a => [a, original(a)])
 for (let i = 0; i < 4000; i++) {
   const args = Array.from({ length: 1 + random(5) }, () => words[random(words.length)])
+  try {
+    cliCases.push([args, original(args)])
+  }
+  catch {}
+}
+
+// Values the parser turns into numbers, on their own and mixed into the words above.
+const numeric = ['0', '00', '007', '7', '123', '0x0', '0X1f', '0b0', '0o7', '0b2', '   ', ' 12 ', '\t', '\u00a0', '\ufeff0', '0.0', '.0', '.', '0.', '1.', '.5', '+0', '-0', '-1', '+', '0e5', '1e3', '1e999', '1e-999', 'Infinity', 'inf', 'nan', 'NaN', '1_000', '0x', '1 2', '5px']
+for (const value of numeric) {
+  for (const option of ['--theme', '--lang', '--format', '--list-themes', '--list-langs', '--listThemes', '--help', '-v']) {
+    for (const args of [[option, value, 'a.ts'], [`${option}=${value}`, 'a.ts']])
+      cliCases.push([args, original(args)])
+  }
+}
+for (const args of [['--no-theme'], ['--theme'], ['--theme', ''], ['--theme', 'a', '--theme', 'b'], ['--no-theme', '--theme', 'github-light'], ['--theme', '--no-theme'], ['--lang', '0', '--lang', '0']])
+  cliCases.push([args, original(args)])
+const mixed = [...words, ...numeric]
+for (let i = 0; i < 2000; i++) {
+  const args = Array.from({ length: 1 + random(5) }, () => mixed[random(mixed.length)])
   try {
     cliCases.push([args, original(args)])
   }
