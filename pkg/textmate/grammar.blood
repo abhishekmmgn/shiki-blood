@@ -1,0 +1,170 @@
+/// A grammar ready to tokenize, the shared working memory, and the scanners each rule searches with.
+namespace textmate
+
+/// A pattern the engine refused, with the text it was given.
+pub struct PatternError { pattern: str, at: u64, why: str }
+
+/// The winning rule id of a while pattern and of an end pattern.
+const WHILE_MARK: u32 = 4_294_967_294u32
+const END_MARK: u32 = 4_294_967_295u32
+
+/// A compiled scanner and the rule behind each of its patterns.
+struct ScanList { scanner: u32, rules: Vec<u32> }
+
+@derive(Copy)
+struct Injection { matcher: SelectorMatcher, rule: u32 }
+
+struct Grammar {
+    build: Build
+    raw_index: u32
+    ready: bool = false
+    root_rule: u32 = 0u32
+    selectors: Selectors = Selectors {}
+    injections: Vec<Injection> = []
+    injection_cache: Map<u64, bool> = []
+    balanced: Vec<SelectorMatcher> = []
+    unbalanced: Vec<SelectorMatcher> = []
+    any_balanced: bool = false
+    balanced_cache: Map<u32, bool> = []
+    lists: Vec<ScanList> = []
+    /// (rule, end pattern id) to list, for end and while patterns with back references.
+    resolved: Map<u64, u32> = []
+}
+
+/// A capture's scopes and where they stop.
+@derive(Copy)
+struct LocalScope { node: u32, end: u64 }
+
+/// Everything the grammars of a registry share. The vectors are reused from line to line.
+struct Context<M> {
+    matcher: M
+    raw: RawStore = RawStore {}
+    theme: Theme
+    scopes: Scopes = Scopes {}
+    states: States = States {}
+    frames: Vec<Frame> = []
+    chain: Vec<u32> = []
+    tokens: Vec<LineToken> = []
+    last_end: u64 = 0u64
+    line: Vec<u8> = []
+    line_count: u64 = 0u64
+    spare: Vec<Vec<onig.Span>> = []
+    local: Vec<LocalScope> = []
+    while_frames: Vec<u32> = []
+    path: Vec<u32> = []
+}
+
+priv fn intern_pattern<M: Matcher>(mut cx: Context<M>, source: str) -> u32 fails { PatternError } {
+    cx.matcher.intern(source) catch {
+        onig.BadPattern { at, why } => fail PatternError { pattern: source.clone(), at, why: why.clone() }
+    }
+}
+
+priv fn source_id<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u32) -> u32 fails { PatternError } {
+    if g.build.rules[rule].source_id == ABSENT {
+        g.build.rules[rule].source_id = intern_pattern(mut cx, g.build.rules[rule].source)?
+    }
+    g.build.rules[rule].source_id
+}
+
+priv fn end_id<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u32, resolved: u32) -> u32 fails { PatternError } {
+    if g.build.rules[rule].end_refs && resolved != ABSENT { return resolved }
+    if g.build.rules[rule].end_id == ABSENT {
+        let refs_while = g.build.rules[rule].end_refs && g.build.rules[rule].kind is .BeginWhile
+        let id = if refs_while {
+            intern_pattern(mut cx, "\u{ffff}")?
+        } else {
+            intern_pattern(mut cx, g.build.rules[rule].end_source)?
+        }
+        g.build.rules[rule].end_id = id
+    }
+    g.build.rules[rule].end_id
+}
+
+/// The patterns a rule contributes to the scanner of whatever includes it.
+priv fn collect_patterns<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u32, mut ids: Vec<u32>, mut rules: Vec<u32>) fails { PatternError } {
+    let kind = g.build.rules[rule].kind
+    if kind is .Match | .BeginEnd | .BeginWhile {
+        ids.push(source_id(mut cx, mut g, rule)?)
+        rules.push(rule)
+    } else if kind is .IncludeOnly {
+        collect_children(mut cx, mut g, rule, mut ids, mut rules)?
+    }
+}
+
+priv fn collect_children<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u32, mut ids: Vec<u32>, mut rules: Vec<u32>) fails { PatternError } {
+    for i in 0..g.build.rules[rule].patterns.len() {
+        let child = g.build.rules[rule].patterns[i]
+        collect_patterns(mut cx, mut g, child, mut ids, mut rules)?
+    }
+}
+
+priv fn add_list<M: Matcher>(mut cx: Context<M>, mut g: Grammar, move ids: Vec<u32>, move rules: Vec<u32>) -> u32 {
+    let scanner = cx.matcher.scanner(move ids)
+    g.lists.push(ScanList { scanner, rules: move rules })
+    (g.lists.len() - 1u64).to_u32()
+}
+
+/// The scanner searched while `rule` is on top of the stack.
+priv fn rule_list<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u32, resolved: u32) -> u32 fails { PatternError } {
+    let ends = g.build.rules[rule].kind is .BeginEnd
+    let dynamic = ends && g.build.rules[rule].end_refs && resolved != ABSENT
+    let key = (rule.to_u64() << 32u64) | resolved.to_u64()
+    if dynamic {
+        if g.resolved.get_view(key) is .Some(found) { return found }
+    } else if g.build.rules[rule].scanner != ABSENT {
+        return g.build.rules[rule].scanner
+    }
+    let ids: Vec<u32> = []
+    let rules: Vec<u32> = []
+    let last = g.build.rules[rule].apply_end_last
+    if ends && !last {
+        ids.push(end_id(mut cx, mut g, rule, resolved)?)
+        rules.push(END_MARK)
+    }
+    if g.build.rules[rule].kind is .Match {
+        collect_patterns(mut cx, mut g, rule, mut ids, mut rules)?
+    } else {
+        collect_children(mut cx, mut g, rule, mut ids, mut rules)?
+    }
+    if ends && last {
+        ids.push(end_id(mut cx, mut g, rule, resolved)?)
+        rules.push(END_MARK)
+    }
+    let list = add_list(mut cx, mut g, move ids, move rules)
+    if dynamic {
+        g.resolved.insert(key, list)
+    } else {
+        g.build.rules[rule].scanner = list
+    }
+    list
+}
+
+/// The scanner that decides whether a begin/while rule continues on a new line.
+priv fn while_list<M: Matcher>(mut cx: Context<M>, mut g: Grammar, rule: u32, resolved: u32) -> u32 fails { PatternError } {
+    let dynamic = g.build.rules[rule].end_refs && resolved != ABSENT
+    let key = (rule.to_u64() << 32u64) | resolved.to_u64()
+    if dynamic {
+        if g.resolved.get_view(key) is .Some(found) { return found }
+    } else if g.build.rules[rule].while_scanner != ABSENT {
+        return g.build.rules[rule].while_scanner
+    }
+    let ids: Vec<u32> = []
+    ids.push(end_id(mut cx, mut g, rule, resolved)?)
+    let rules: Vec<u32> = []
+    rules.push(WHILE_MARK)
+    let list = add_list(mut cx, mut g, move ids, move rules)
+    if dynamic {
+        g.resolved.insert(key, list)
+    } else {
+        g.build.rules[rule].while_scanner = list
+    }
+    list
+}
+
+/// Search with a list; returns the rule of the winning pattern.
+priv fn search<M: Matcher>(mut cx: Context<M>, g: Grammar, list: u32, line: [u8], line_id: u64, pos: u64, allow_a: bool, allow_g: bool, mut caps: Vec<onig.Span>) -> Option<u32> {
+    let found = cx.matcher.find(g.lists[list].scanner, line, line_id, pos, allow_a, allow_g, mut caps)
+    let .Some(index) = found else { return .None }
+    .Some(g.lists[list].rules[index])
+}

@@ -1,0 +1,160 @@
+/// A small JSON reader for grammar files. Values are consumed in document order.
+namespace textmate
+
+/// A grammar file that is not the JSON this package reads. `at` is a byte offset.
+pub struct GrammarError { at: u64, why: str }
+
+/// Skip JSON white space and return the next byte, or 0 at the end.
+priv fn json_peek(src: [u8], mut at: u64) -> u8 {
+    while at < src.len() {
+        let c = src[at]
+        if c != ' ' && c != '\n' && c != '\r' && c != '\t' { return c }
+        at += 1
+    }
+    0u8
+}
+
+priv fn json_eat(src: [u8], mut at: u64, want: u8) -> bool {
+    if json_peek(src, mut at) != want { return false }
+    at += 1
+    true
+}
+
+priv fn json_expect(src: [u8], mut at: u64, want: u8) fails { GrammarError } {
+    if !json_eat(src, mut at, want) { fail GrammarError { at, why: "unexpected byte" } }
+}
+
+priv fn json_hex(src: [u8], mut at: u64) -> u32 fails { GrammarError } {
+    if at + 4u64 > src.len() { fail GrammarError { at, why: "short \\u escape" } }
+    let v: u32 = 0
+    for _ in 0..4 {
+        let c = src[at]
+        let d: u8 = if c >= '0' && c <= '9' {
+            c - '0'
+        } else if c >= 'a' && c <= 'f' {
+            c - 'a' + 10u8
+        } else if c >= 'A' && c <= 'F' {
+            c - 'A' + 10u8
+        } else {
+            fail GrammarError { at, why: "bad \\u escape" }
+        }
+        v = v * 16u32 + d.to_u32()
+        at += 1
+    }
+    v
+}
+
+/// Read one escape, after its backslash, onto `out`.
+priv fn json_escape(src: [u8], mut at: u64, mut out: Vec<u8>) fails { GrammarError } {
+    if at >= src.len() { fail GrammarError { at, why: "short escape" } }
+    let c = src[at]
+    at += 1
+    if c == 'n' {
+        out.push('\n')
+    } else if c == 't' {
+        out.push('\t')
+    } else if c == 'r' {
+        out.push('\r')
+    } else if c == 'b' {
+        out.push(8u8)
+    } else if c == 'f' {
+        out.push(12u8)
+    } else if c == 'u' {
+        let v = json_hex(src, mut at)?
+        if v >= 55296u32 && v < 56320u32 && at + 6u64 <= src.len() && src[at] == '\\' && src[at + 1u64] == 'u' {
+            at += 2
+            let low = json_hex(src, mut at)?
+            v = 65536u32 + ((v - 55296u32) << 10u32) + (low - 56320u32)
+        }
+        let _ = out.push_scalar(v)
+    } else {
+        out.push(c)
+    }
+}
+
+/// The string starting at the next byte.
+priv fn json_string(src: [u8], mut at: u64) -> str fails { GrammarError } {
+    json_expect(src, mut at, '"')?
+    let from = at
+    while at < src.len() && src[at] != '"' && src[at] != '\\' { at += 1 }
+    if at >= src.len() { fail GrammarError { at, why: "unterminated string" } }
+    if src[at] == '"' {
+        let s = std.text.from_utf8_slice(src[from..at]) catch { _ => fail GrammarError { at: from, why: "invalid UTF-8" } }
+        at += 1
+        return s
+    }
+    let out: Vec<u8> = src[from..at].to_vec()
+    while at < src.len() && src[at] != '"' {
+        if src[at] == '\\' {
+            at += 1
+            json_escape(src, mut at, mut out)?
+        } else {
+            out.push(src[at])
+            at += 1
+        }
+    }
+    json_expect(src, mut at, '"')?
+    std.text.from_utf8_slice(out) catch { _ => fail GrammarError { at: from, why: "invalid UTF-8" } }
+}
+
+/// Skip one value of any type. Returns whether JavaScript would treat it as true.
+priv fn json_skip(src: [u8], mut at: u64) -> bool fails { GrammarError } {
+    let c = json_peek(src, mut at)
+    if c == '"' { return !json_string(src, mut at)?.is_empty() }
+    if c != '{' && c != '[' {
+        let from = at
+        while at < src.len() && src[at] != ',' && src[at] != '}' && src[at] != ']' && src[at] != ' ' && src[at] != '\n' { at += 1 }
+        return !(c == 'f' || c == 'n' || (at == from + 1u64 && c == '0'))
+    }
+    let depth: u64 = 0
+    while at < src.len() {
+        let b = src[at]
+        if b == '"' {
+            let _ = json_string(src, mut at)?
+            continue
+        }
+        at += 1
+        if b == '{' || b == '[' {
+            depth += 1
+        } else if b == '}' || b == ']' {
+            depth -= 1
+            if depth == 0u64 { return true }
+        }
+    }
+    fail GrammarError { at, why: "unterminated value" }
+}
+
+/// Step to the next member of an object whose `{` is consumed. `.None` consumes the `}`.
+priv fn json_key(src: [u8], mut at: u64) -> Option<str> fails { GrammarError } {
+    let _ = json_eat(src, mut at, ',')
+    if json_eat(src, mut at, '}') { return .None }
+    let key = json_string(src, mut at)?
+    json_expect(src, mut at, ':')?
+    .Some(key)
+}
+
+/// Step to the next element of an array whose `[` is consumed. `false` consumes the `]`.
+priv fn json_item(src: [u8], mut at: u64) -> bool fails { GrammarError } {
+    let _ = json_eat(src, mut at, ',')
+    if json_eat(src, mut at, ']') { return false }
+    if at >= src.len() { fail GrammarError { at, why: "unterminated array" } }
+    true
+}
+
+/// A value as a string, or "" (skipping it) when it is something else.
+priv fn json_text(src: [u8], mut at: u64) -> str fails { GrammarError } {
+    if json_peek(src, mut at) == '"' { return json_string(src, mut at)? }
+    let _ = json_skip(src, mut at)?
+    ""
+}
+
+/// An array of strings. Any other value is skipped and gives an empty list.
+priv fn json_texts(src: [u8], mut at: u64) -> Vec<str> fails { GrammarError } {
+    let out: Vec<str> = []
+    if !json_eat(src, mut at, '[') {
+        let _ = json_skip(src, mut at)?
+        return out
+    }
+    while json_item(src, mut at)? { out.push(json_text(src, mut at)?) }
+    out
+}

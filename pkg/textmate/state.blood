@@ -1,0 +1,111 @@
+/// Rule stacks. A line works on a `Frame` arena; between lines a stack is an interned `State`.
+namespace textmate
+
+/// The rule stack at the start of a line. It belongs to the registry and grammar that returned it.
+@derive(Copy, Eq)
+pub struct State { priv id: u32 }
+
+/// The state before the first line.
+pub fn State.initial() -> State { State { id: 0u32 } }
+
+/// Whether this is the state before the first line.
+pub fn State.is_initial(s: State) -> bool { s.id == 0u32 }
+
+/// Everything about a frame that outlives the line. `end_source` is a pattern id, or `ABSENT`.
+@derive(Copy, Eq, Hash)
+struct FrameKey {
+    parent: u32
+    rule: u32
+    end_source: u32
+    name_scopes: u32
+    content_scopes: u32
+    captured_eol: bool
+}
+
+/// Interned stacks. Entry 0 is the unused initial state, so a root frame has parent 0.
+struct States {
+    keys: Vec<FrameKey> = []
+    ids: Map<FrameKey, u32> = []
+}
+
+/// One immutable stack element of the current line. `parent` indexes the same arena or is `ABSENT`.
+/// `enter_pos` and `anchor_pos` are `ABSENT` for frames from earlier lines.
+@derive(Copy)
+struct Frame {
+    parent: u32
+    rule: u32
+    enter_pos: u32
+    anchor_pos: u32
+    captured_eol: bool
+    end_source: u32
+    name_scopes: u32
+    content_scopes: u32
+    /// The `State` id of this frame when it is already interned, else 0.
+    state: u32
+}
+
+priv fn push_frame(mut frames: Vec<Frame>, frame: Frame) -> u32 {
+    frames.push(frame)
+    (frames.len() - 1u64).to_u32()
+}
+
+/// Copy the stack `state` into an empty arena and return its top.
+priv fn states_load(s: States, state: State, mut frames: Vec<Frame>, mut chain: Vec<u32>) -> u32 {
+    frames.clear()
+    chain.clear()
+    let at = state.id
+    while at != 0u32 {
+        chain.push(at)
+        at = s.keys[at].parent
+    }
+    let top = ABSENT
+    for i in 0..chain.len() {
+        let id = chain[chain.len() - 1u64 - i]
+        let k = s.keys[id]
+        top = push_frame(mut frames, Frame {
+            parent: top,
+            rule: k.rule,
+            enter_pos: ABSENT,
+            anchor_pos: ABSENT,
+            captured_eol: k.captured_eol,
+            end_source: k.end_source,
+            name_scopes: k.name_scopes,
+            content_scopes: k.content_scopes,
+            state: id,
+        })
+    }
+    top
+}
+
+/// Intern the stack whose top is `top`.
+priv fn states_save(mut s: States, frames: Vec<Frame>, top: u32, mut chain: Vec<u32>) -> State {
+    if s.keys.is_empty() {
+        s.keys.push(FrameKey { parent: 0u32, rule: 0u32, end_source: 0u32, name_scopes: 0u32, content_scopes: 0u32, captured_eol: false })
+    }
+    chain.clear()
+    let at = top
+    while at != ABSENT && frames[at].state == 0u32 {
+        chain.push(at)
+        at = frames[at].parent
+    }
+    let parent = if at == ABSENT { 0u32 } else { frames[at].state }
+    for i in 0..chain.len() {
+        let f = frames[chain[chain.len() - 1u64 - i]]
+        let key = FrameKey {
+            parent,
+            rule: f.rule,
+            end_source: f.end_source,
+            name_scopes: f.name_scopes,
+            content_scopes: f.content_scopes,
+            captured_eol: f.captured_eol,
+        }
+        if s.ids.get_view(key) is .Some(found) {
+            parent = found
+        } else {
+            parent = s.keys.len().to_u32()
+            s.keys.push(key)
+            s.ids.insert(key, parent)
+        }
+    }
+    State { id: parent }
+}

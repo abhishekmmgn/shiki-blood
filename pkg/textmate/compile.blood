@@ -1,0 +1,162 @@
+/// Building rules from raw descriptions, in vscode-textmate's id allocation order.
+namespace textmate
+
+/// Where compiled rules go.
+struct Build {
+    compiler: Compiler
+    rules: Vec<Rule>
+}
+
+priv fn add_rule(mut b: Build, move r: Rule) -> u32 {
+    b.rules.push(move r)
+    (b.rules.len() - 1u64).to_u32()
+}
+
+priv fn name_ids(mut scopes: Scopes, name: str, refs: bool) -> Vec<u32> {
+    let ids: Vec<u32> = []
+    if !refs && !name.is_empty() { scopes_intern_list(mut scopes, name, mut ids) }
+    ids
+}
+
+priv fn named_rule(mut scopes: Scopes, kind: RuleKind, name: str, content_name: str) -> Rule {
+    let name_refs = has_name_refs(name)
+    let content_refs = has_name_refs(content_name)
+    Rule {
+        kind,
+        name: name.clone(),
+        content_name: content_name.clone(),
+        name_refs,
+        content_refs,
+        name_ids: name_ids(mut scopes, name, name_refs),
+        content_ids: name_ids(mut scopes, content_name, content_refs),
+    }
+}
+
+/// The rule id of `desc`, compiling it and everything it includes on first use.
+priv fn compile_rule(mut b: Build, raw: RawStore, mut scopes: Scopes, desc: Desc, env: u32) -> u32 {
+    let key = (desc.instance.to_u64() << 32u64) | desc.raw.to_u64()
+    if b.compiler.compiled.get_view(key) is .Some(found) { return found }
+    let id = add_rule(mut b, Rule {})
+    b.compiler.compiled.insert(key, id)
+    let rule = build_rule(mut b, raw, mut scopes, desc, env)
+    b.rules[id] = move rule
+    id
+}
+
+priv fn build_rule(mut b: Build, raw: RawStore, mut scopes: Scopes, desc: Desc, env: u32) -> Rule {
+    let i = desc.raw.to_u64()
+    let instance = desc.instance
+    if !raw.rules[i].match_src.is_empty() {
+        let r = named_rule(mut scopes, .Match, raw.rules[i].name, "")
+        r.source = rewrite_z(raw.rules[i].match_src)
+        r.captures = compile_captures(mut b, raw, mut scopes, instance, raw.rules[i].captures, env)
+        return r
+    }
+    if !raw.rules[i].has_begin {
+        let r = named_rule(mut scopes, .IncludeOnly, raw.rules[i].name, raw.rules[i].content_name)
+        let inner = env
+        if raw.rules[i].repo != ABSENT {
+            inner = b.compiler.envs.len().to_u32()
+            let outer = b.compiler.envs[env]
+            b.compiler.envs.push(Env { repo: raw.rules[i].repo, parent: env, ..outer })
+        }
+        if !raw.rules[i].has_patterns && !raw.rules[i].include.is_empty() {
+            let found: Vec<u32> = []
+            add_include(mut b, raw, mut scopes, raw.rules[i].include, inner, mut found)
+            r.has_missing = found.is_empty()
+            r.patterns = move found
+        } else {
+            compile_patterns(mut b, raw, mut scopes, desc, inner, mut r)
+        }
+        return r
+    }
+    let kind: RuleKind = if raw.rules[i].while_src.is_empty() { .BeginEnd } else { .BeginWhile }
+    let r = named_rule(mut scopes, kind, raw.rules[i].name, raw.rules[i].content_name)
+    r.source = rewrite_z(raw.rules[i].begin)
+    let begin = first_present(raw.rules[i].begin_captures, raw.rules[i].captures)
+    r.captures = compile_captures(mut b, raw, mut scopes, instance, begin, env)
+    let closing = if kind is .BeginEnd { raw.rules[i].end_captures } else { raw.rules[i].while_captures }
+    let end = first_present(closing, raw.rules[i].captures)
+    r.end_captures = compile_captures(mut b, raw, mut scopes, instance, end, env)
+    if kind is .BeginEnd {
+        let pattern = if raw.rules[i].end.is_empty() { "\u{ffff}" } else { raw.rules[i].end.clone() }
+        r.end_source = rewrite_z(pattern)
+        r.apply_end_last = raw.rules[i].apply_end_last
+    } else {
+        r.end_source = rewrite_z(raw.rules[i].while_src)
+    }
+    r.end_refs = has_back_references(r.end_source)
+    compile_patterns(mut b, raw, mut scopes, desc, env, mut r)
+    r
+}
+
+priv fn first_present(a: u32, b: u32) -> u32 { if a == ABSENT { b } else { a } }
+
+priv fn compile_captures(mut b: Build, raw: RawStore, mut scopes: Scopes, instance: u32, set: u32, env: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if set == ABSENT { return out }
+    let highest: u32 = 0
+    for c in raw.capture_sets[set] { highest = std.num.max(highest, c.number) }
+    for _ in 0..highest.to_u64() + 1u64 { out.push(0u32) }
+    for c in raw.capture_sets[set] {
+        let retokenize: u32 = 0
+        if raw.rules[c.rule].has_patterns {
+            retokenize = compile_rule(mut b, raw, mut scopes, Desc { instance, raw: c.rule }, env)
+        }
+        let i = c.rule.to_u64()
+        let r = named_rule(mut scopes, .Capture, raw.rules[i].name, raw.rules[i].content_name)
+        r.retokenize = retokenize
+        out[c.number.to_u64()] = add_rule(mut b, move r)
+    }
+    out
+}
+
+/// Keep a compiled pattern unless it is a container whose includes all went missing.
+priv fn keep_pattern(b: Build, id: u32, mut out: Vec<u32>) {
+    let kind = b.rules[id].kind
+    let container = kind is .IncludeOnly | .BeginEnd | .BeginWhile
+    if container && b.rules[id].has_missing && b.rules[id].patterns.is_empty() { return }
+    out.push(id)
+}
+
+priv fn compile_patterns(mut b: Build, raw: RawStore, mut scopes: Scopes, desc: Desc, env: u32, mut r: Rule) {
+    let out: Vec<u32> = []
+    let count = raw.rules[desc.raw].patterns.len()
+    for i in 0..count {
+        let child = raw.rules[desc.raw].patterns[i]
+        if raw.rules[child].include.is_empty() {
+            let id = compile_rule(mut b, raw, mut scopes, Desc { instance: desc.instance, raw: child }, env)
+            keep_pattern(b, id, mut out)
+        } else {
+            add_include(mut b, raw, mut scopes, raw.rules[child].include, env, mut out)
+        }
+    }
+    r.has_missing = count != out.len()
+    r.patterns = move out
+}
+
+/// Resolve `$self`, `$base`, `#name`, `scope` or `scope#name` and add the rule it names, if any.
+priv fn add_include(mut b: Build, raw: RawStore, mut scopes: Scopes, include: str, env: u32, mut out: Vec<u32>) {
+    let found: Option<Desc> = .None
+    let target = env
+    if include == "$$self" || include == "$$base" {
+        found = lookup_name(b.compiler, raw, env, include)
+    } else if include.starts_with("#") {
+        found = lookup_name(b.compiler, raw, env, include[1u64..].clone())
+    } else {
+        let parts = include.split("#")
+        let hash = parts.len() > 1u64
+        let scope_name = parts[0u64].clone()
+        let name = if hash { include[scope_name.len() + 1u64..].clone() } else { "$$self" }
+        let outer = b.compiler.envs[env]
+        let base = Desc { instance: outer.base_instance, raw: outer.base_rule }
+        if external_instance(mut b.compiler, raw, scope_name, .Some(base)) is .Some(instance) {
+            target = b.compiler.instances[instance].env
+            found = lookup_name(b.compiler, raw, target, name)
+        }
+    }
+    if found is .Some(desc) {
+        let id = compile_rule(mut b, raw, mut scopes, desc, target)
+        keep_pattern(b, id, mut out)
+    }
+}

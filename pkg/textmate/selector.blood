@@ -1,0 +1,169 @@
+/// TextMate scope selectors (`L:text.html - comment`), compiled to a small tree.
+namespace textmate
+
+@derive(Copy, Eq)
+enum SelectorKind {
+    /// Every child matches. No children matches everything.
+    All
+    Any
+    Not
+    /// The named scopes appear in this order in the scope list.
+    Names
+    Never
+}
+
+struct SelectorNode {
+    kind: SelectorKind
+    children: Vec<u32> = []
+    names: Vec<str> = []
+}
+
+/// Nodes of every compiled selector.
+struct Selectors { nodes: Vec<SelectorNode> = [] }
+
+/// One comma-separated alternative: its root node and its `L:` (-1) or `R:` (1) priority.
+@derive(Copy)
+struct SelectorMatcher { root: u32, priority: i64 }
+
+priv fn is_word(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+priv fn is_name_byte(c: u8) -> bool { is_word(c) || c == '.' || c == ':' }
+
+priv fn selector_tokens(selector: str) -> Vec<str> {
+    let b: [u8] = selector
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if (c == 'L' || c == 'R') && i + 1u64 < b.len() && b[i + 1u64] == ':' {
+            out.push(utf8_text(b[i..i + 2u64]))
+            i += 2
+        } else if is_name_byte(c) {
+            let from = i
+            while i < b.len() && (is_name_byte(b[i]) || b[i] == '-') { i += 1 }
+            out.push(utf8_text(b[from..i]))
+        } else {
+            if c == ',' || c == '|' || c == '-' || c == '(' || c == ')' { out.push(utf8_text(b[i..i + 1u64])) }
+            i += 1
+        }
+    }
+    out
+}
+
+/// Token `at`, or "" past the end.
+priv fn token_is(tokens: Vec<str>, at: u64, want: str) -> bool { at < tokens.len() && tokens[at] == want }
+
+priv fn is_identifier(tokens: Vec<str>, at: u64) -> bool {
+    if at >= tokens.len() { return false }
+    let b: [u8] = tokens[at]
+    for c in b {
+        if is_name_byte(c) { return true }
+    }
+    false
+}
+
+priv fn selectors_add(mut s: Selectors, move node: SelectorNode) -> u32 {
+    s.nodes.push(move node)
+    (s.nodes.len() - 1u64).to_u32()
+}
+
+priv fn parse_operand(mut s: Selectors, tokens: Vec<str>, mut at: u64) -> Option<u32> {
+    if token_is(tokens, at, "-") {
+        at += 1
+        if parse_operand(mut s, tokens, mut at) is .Some(inner) {
+            let children: Vec<u32> = []
+            children.push(inner)
+            return .Some(selectors_add(mut s, SelectorNode { kind: .Not, children: move children }))
+        }
+        return .Some(selectors_add(mut s, SelectorNode { kind: .Never }))
+    }
+    if token_is(tokens, at, "(") {
+        at += 1
+        let inner = parse_any(mut s, tokens, mut at)
+        if token_is(tokens, at, ")") { at += 1 }
+        return .Some(inner)
+    }
+    if is_identifier(tokens, at) {
+        let names: Vec<str> = []
+        while is_identifier(tokens, at) {
+            names.push(tokens[at].clone())
+            at += 1
+        }
+        return .Some(selectors_add(mut s, SelectorNode { kind: .Names, names: move names }))
+    }
+    .None
+}
+
+priv fn parse_all(mut s: Selectors, tokens: Vec<str>, mut at: u64) -> u32 {
+    let children: Vec<u32> = []
+    while parse_operand(mut s, tokens, mut at) is .Some(node) { children.push(node) }
+    selectors_add(mut s, SelectorNode { kind: .All, children: move children })
+}
+
+priv fn parse_any(mut s: Selectors, tokens: Vec<str>, mut at: u64) -> u32 {
+    let children: Vec<u32> = []
+    children.push(parse_all(mut s, tokens, mut at))
+    while token_is(tokens, at, "|") || token_is(tokens, at, ",") {
+        while token_is(tokens, at, "|") || token_is(tokens, at, ",") { at += 1 }
+        children.push(parse_all(mut s, tokens, mut at))
+    }
+    selectors_add(mut s, SelectorNode { kind: .Any, children: move children })
+}
+
+/// Compile `selector`, appending one matcher per alternative to `out`.
+priv fn selectors_compile(mut s: Selectors, selector: str, mut out: Vec<SelectorMatcher>) {
+    let tokens = selector_tokens(selector)
+    let at: u64 = 0
+    while at < tokens.len() {
+        let priority: i64 = 0
+        let b: [u8] = tokens[at]
+        if b.len() == 2u64 && b[1u64] == ':' {
+            if b[0u64] == 'R' { priority = 1 }
+            if b[0u64] == 'L' { priority = -1 }
+            at += 1
+        }
+        let root = parse_all(mut s, tokens, mut at)
+        out.push(SelectorMatcher { root, priority })
+        if !token_is(tokens, at, ",") { break }
+        at += 1
+    }
+}
+
+/// Whether `scope` is `prefix` or lies below it.
+priv fn scope_is_under(scope: str, prefix: str) -> bool {
+    let n = prefix.len()
+    if scope.len() == n { return scope == prefix }
+    scope.len() > n && scope.byte(n) == '.' && scope.starts_with(prefix)
+}
+
+/// Evaluate node `id` against a scope list, outermost first. `names[scopes[i]]` is the text of scope `i`.
+priv fn selectors_matches(s: Selectors, id: u32, scopes: Vec<u32>, names: Vec<str>) -> bool {
+    match s.nodes[id].kind {
+        .All => {
+            for child in s.nodes[id].children {
+                if !selectors_matches(s, child, scopes, names) { return false }
+            }
+            true
+        }
+        .Any => {
+            for child in s.nodes[id].children {
+                if selectors_matches(s, child, scopes, names) { return true }
+            }
+            false
+        }
+        .Not => !selectors_matches(s, s.nodes[id].children[0u64], scopes, names),
+        .Never => false,
+        .Names => {
+            if scopes.len() < s.nodes[id].names.len() { return false }
+            let next: u64 = 0
+            for wanted in s.nodes[id].names {
+                while next < scopes.len() && !scope_is_under(names[scopes[next]], wanted) { next += 1 }
+                if next >= scopes.len() { return false }
+                next += 1
+            }
+            true
+        }
+    }
+}
