@@ -16,6 +16,8 @@ priv enum Inst {
     Jump { to: u32 }
     /// Jump by the next byte, through 130 entries of `tables`: ASCII, any other byte, end of text.
     Switch { table: u32 }
+    /// Same, by the byte before.
+    SwitchBack { table: u32 }
     /// Store the position in a slot.
     Save { slot: u32 }
     /// Leave a loop whose last round consumed nothing.
@@ -34,11 +36,12 @@ priv enum Inst {
     Back { min: u32, max: u32 }
     /// A lookbehind body must end where the look started.
     BehindDone
-    /// Looks at one character or a fixed text, done in one step.
-    BehindSet { set: u32, neg: bool }
-    AheadSet { set: u32, neg: bool }
-    BehindText { off: u32, len: u32, neg: bool }
-    AheadText { off: u32, len: u32, neg: bool }
+    /// Looks at one character or a fixed text, done in one step. With `to` set, success goes there and failure goes on
+    /// to the next instruction, which is how alternatives of such looks are written without a stack entry.
+    BehindSet { set: u32, to: u32, neg: bool }
+    AheadSet { set: u32, to: u32, neg: bool }
+    BehindText { off: u32, to: u32, len: u16, neg: bool }
+    AheadText { off: u32, to: u32, len: u16, neg: bool }
     At { place: Place }
     Backref { n: u32, fold: bool }
     Call { to: u32 }
@@ -51,12 +54,14 @@ const NO_LIMIT: u16 = 65535
 const ANY_NEXT: u16 = 0
 
 /// Compiled code of every pattern in a pool.
-priv struct Code { insts: Vec<Inst>, text: Vec<u8>, tables: Vec<u32>, guards: Vec<First>, guard_ids: Map<First, u16> }
+priv struct Code { insts: Vec<Inst>, text: Vec<u8>, tables: Vec<u32>, guards: Vec<u64>, guard_ids: Map<First, u16> }
+
+/// Words per guard: bits for the bytes below 64, for those below 128, for any other byte and the end; one spare.
+const GUARD_WORDS: u64 = 4
 
 priv fn code_new() -> Code {
-    let c = Code { insts: Vec.new<Inst>(), text: Vec.new<u8>(), tables: Vec.new<u32>(), guards: Vec.new<First>(), guard_ids: Map.new<First, u16>() }
-    c.guards.push(first_all())
-    c.guard_ids.insert(first_all(), ANY_NEXT)
+    let c = Code { insts: Vec.new<Inst>(), text: Vec.new<u8>(), tables: Vec.new<u32>(), guards: Vec.new<u64>(), guard_ids: Map.new<First, u16>() }
+    guard_id(mut c, first_all())
     c
 }
 
@@ -70,6 +75,8 @@ priv struct Builder {
     captures: bool
     slots: u32
     first_inst: u64
+    /// Nodes emitted, counted because repeats of nothing emit no code.
+    steps: u64
     /// Address of each called group's body, and the calls still waiting for it.
     subs: Vec<Span>
     waiting: Vec<Span>
@@ -98,7 +105,7 @@ priv fn needs_captures(t: Ast) -> bool {
 /// Emit a whole pattern. Returns its slot count: two per group with captures, then one per loop that needs one.
 priv fn emit_pattern(mut c: Code, mut sets: Sets, t: Ast, root: u32, text_base: u32, captures: bool) -> u32 fails { BadPattern } {
     let from = c.insts.len()
-    let b = Builder { text_base, captures, slots: if captures { (t.groups + 1) * 2 } else { 0 }, first_inst: from, subs: Vec.new<Span>(), waiting: Vec.new<Span>() }
+    let b = Builder { text_base, captures, slots: if captures { (t.groups + 1) * 2 } else { 0 }, first_inst: from, steps: 0, subs: Vec.new<Span>(), waiting: Vec.new<Span>() }
     emit_node(mut c.insts, mut c.tables, mut sets, mut b, t, root)?
     c.insts.push(Inst.Match)
     for w in b.waiting {
@@ -138,7 +145,8 @@ priv fn single(mut sets: Sets, t: Ast, id: u32, captures: bool) -> Option<u32> {
 }
 
 priv fn emit_node(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut b: Builder, t: Ast, id: u32) fails { BadPattern } {
-    if code.len() - b.first_inst > MAX_CODE { fail BadPattern { at: 0, why: "repeats expand to too much code" } }
+    b.steps += 1
+    if code.len() - b.first_inst > MAX_CODE || b.steps > MAX_CODE { fail BadPattern { at: 0, why: "repeats expand to too much code" } }
     match t.nodes[id.to_u64()] {
         Node.Empty => {}
         Node.Lit { off, len } => { code.push(Inst.Text { off: off + b.text_base, len }) }
@@ -149,8 +157,9 @@ priv fn emit_node(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut
                 code.push(Inst.One { set })
                 return
             }
+            if emit_any_look(mut code, mut sets, b, t, off.to_u64(), len.to_u64()) { return }
             if len >= 4 {
-                emit_switch(mut code, mut tables, mut sets, mut b, t, off.to_u64(), len.to_u64())?
+                emit_switch(mut code, mut tables, mut sets, mut b, t, off.to_u64(), len.to_u64(), false)?
                 return
             }
             let exits = Vec.new<u32>()
@@ -184,7 +193,10 @@ priv fn emit_node(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut
             }
         }
         Node.Look { kid, behind, neg } => {
-            if emit_short_look(mut code, mut sets, b, t, kid, behind, neg) { return }
+            if short_look(mut sets, b, t, id, NONE) is .Some(look) {
+                code.push(look)
+                return
+            }
             let mark = emit(mut code, Inst.Mark { after: NONE })
             if behind { emit_behind(mut code, mut tables, mut sets, mut b, t, kid)? } else { emit_node(mut code, mut tables, mut sets, mut b, t, kid)? }
             if neg {
@@ -244,6 +256,10 @@ priv fn emit_rep(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut 
     // Repeats with bounds are written out: the grammars never go past 8.
     for _ in 0..min.to_u64() { emit_node(mut code, mut tables, mut sets, mut b, t, kid)? }
     if max == INF {
+        if mode != LAZY && emit_mixed_loop(mut code, mut tables, mut sets, mut b, t, kid)? {
+            if mode == POSSESSIVE { code.push(Inst.AtomicDone) }
+            return
+        }
         let split = emit(mut code, Inst.Match)
         let empty = width(t, kid).min == 0
         let slot = b.slots
@@ -276,6 +292,10 @@ priv fn split_for(mode: u8, body_at: u32, exit: u32) -> Inst {
 /// A lookbehind body. Each alternative steps back by its own width, shortest first, as Oniguruma does.
 priv fn emit_behind(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut b: Builder, t: Ast, kid: u32) fails { BadPattern } {
     if t.nodes[kid.to_u64()] is .Alt { off, len } {
+        if len >= 3 {
+            emit_switch(mut code, mut tables, mut sets, mut b, t, off.to_u64(), len.to_u64(), true)?
+            return
+        }
         let exits = Vec.new<u32>()
         let last = (off + len - 1).to_u64()
         for i in off.to_u64()..=last {
@@ -300,16 +320,92 @@ priv fn emit_behind_arm(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Set
     if w.min != w.max { code.push(Inst.BehindDone) }
 }
 
-/// A look at a single character or a fixed text, as one instruction. Returns false when the body is anything else.
-priv fn emit_short_look(mut code: Vec<Inst>, mut sets: Sets, b: Builder, t: Ast, kid: u32, behind: bool, neg: bool) -> bool {
+/// A look at a single character or a fixed text, as one instruction; `None` when the node is anything else.
+priv fn short_look(mut sets: Sets, b: Builder, t: Ast, id: u32, to: u32) -> Option<Inst> {
+    let .Look { kid, behind, neg } = t.nodes[id.to_u64()] else { return .None }
     if single(mut sets, t, kid, b.captures) is .Some(set) {
-        code.push(if behind { Inst.BehindSet { set, neg } } else { Inst.AheadSet { set, neg } })
-        return true
+        return .Some(if behind { Inst.BehindSet { set, to, neg } } else { Inst.AheadSet { set, to, neg } })
     }
-    let .Some(lit) = plain_text(t, kid) else { return false }
+    let .Some(lit) = plain_text(t, kid) else { return .None }
+    if lit.hi > 60_000 { return .None }
     let off = lit.lo + b.text_base
-    let len = lit.hi
-    code.push(if behind { Inst.BehindText { off, len, neg } } else { Inst.AheadText { off, len, neg } })
+    let len = lit.hi.to_u16()
+    .Some(if behind { Inst.BehindText { off, to, len, neg } } else { Inst.AheadText { off, to, len, neg } })
+}
+
+/// Alternatives that are all short looks, such as `(?<=\.\.\.)|(?<!\.)`. They use up no text and capture nothing, so the
+/// first that holds settles it and their order is free: sets go first, being the cheapest. Returns false for others.
+priv fn emit_any_look(mut code: Vec<Inst>, mut sets: Sets, b: Builder, t: Ast, off: u64, len: u64) -> bool {
+    let end = here(code) + len.to_u32()
+    let easy = Vec.new<Inst>()
+    let texts = Vec.new<Inst>()
+    for i in off..(off + len) {
+        let .Some(look) = short_look(mut sets, b, t, t.kids[i], end) else { return false }
+        if look is .BehindSet { set: _, to: _, neg: _ } || look is .AheadSet { set: _, to: _, neg: _ } { easy.push(look) } else { texts.push(look) }
+    }
+    easy.append_copy(texts)
+    for k in 0..easy.len() {
+        // The last one has nothing after it to fall back on.
+        code.push(if k + 1 < easy.len() { easy[k] } else { without_target(easy[k]) })
+    }
+    true
+}
+
+priv fn without_target(i: Inst) -> Inst {
+    match i {
+        Inst.BehindSet { set, to: _, neg } => Inst.BehindSet { set, to: NONE, neg }
+        Inst.AheadSet { set, to: _, neg } => Inst.AheadSet { set, to: NONE, neg }
+        Inst.BehindText { off, to: _, len, neg } => Inst.BehindText { off, to: NONE, len, neg }
+        Inst.AheadText { off, to: _, len, neg } => Inst.AheadText { off, to: NONE, len, neg }
+        _ => i
+    }
+}
+
+/// `(?:S|R)*` where `S` is one character and `R` can never start with it, as in `([^{}]|\{[^}]*})*`. Written as
+/// `S*(?:R S*)*`, which tries the same matches in the same order. Returns false when the loop has another shape.
+priv fn emit_mixed_loop(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut b: Builder, t: Ast, body: u32) -> bool fails { BadPattern } {
+    let id = body
+    while t.nodes[id.to_u64()] is .Group { n, kid } {
+        if b.captures || t.called.contains(n) { return false }
+        id = kid
+    }
+    let .Alt { off, len } = t.nodes[id.to_u64()] else { return false }
+    let easy = draft_new()
+    let any = false
+    let rest = Vec.new<u32>()
+    let starts = first_none(false)
+    for i in off.to_u64()..(off + len).to_u64() {
+        if single(mut sets, t, t.kids[i], b.captures) is .Some(one) {
+            draft_sub(mut easy, sets, one)
+            any = true
+            continue
+        }
+        let f = first_of(t, sets, t.kids[i])
+        if f.open || width(t, t.kids[i]).min == 0 { return false }
+        starts = first_join(starts, f, false)
+        rest.push(t.kids[i])
+    }
+    if !any || rest.len() == 0 { return false }
+    let set = sets_add(mut sets, easy, false, NONE)
+    let own = first_set(sets.all[set.to_u64()])
+    if own.lo & starts.lo != 0 || own.hi & starts.hi != 0 || (own.wide && starts.wide) { return false }
+    let run = Inst.Run { set, min: 0, max: NO_LIMIT, mode: GREEDY, then: ANY_NEXT }
+    code.push(run)
+    let split = emit(mut code, Inst.Match)
+    let exits = Vec.new<u32>()
+    for k in 0..rest.len() {
+        let next = if k + 1 < rest.len() { emit(mut code, Inst.Match) } else { NONE }
+        emit_node(mut code, mut tables, mut sets, mut b, t, rest[k])?
+        if next != NONE {
+            exits.push(emit(mut code, Inst.Match))
+            patch(mut code, next, split_to(next + 1, here(code)))
+        }
+    }
+    let to = here(code)
+    for e in exits { patch(mut code, e, Inst.Jump { to }) }
+    code.push(run)
+    code.push(Inst.Jump { to: split })
+    patch(mut code, split, split_to(split + 1, here(code)))
     true
 }
 
@@ -340,19 +436,20 @@ priv fn plain_text(t: Ast, id: u32) -> Option<Span> {
 /// Entries per `Switch`: 128 ASCII bytes, every other byte, end of text.
 const SWITCH_SIZE: u64 = 130
 
-/// Many alternatives: jump straight to the ones that can start with the next byte, keeping their order.
-priv fn emit_switch(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut b: Builder, t: Ast, off: u64, len: u64) fails { BadPattern } {
+/// Many alternatives: jump straight to the ones that can start with the next byte, keeping their order. With `behind`,
+/// they are those of a lookbehind, chosen by the byte they must end with.
+priv fn emit_switch(mut code: Vec<Inst>, mut tables: Vec<u32>, mut sets: Sets, mut b: Builder, t: Ast, off: u64, len: u64, behind: bool) fails { BadPattern } {
     let table = tables.len()
-    code.push(Inst.Switch { table: table.to_u32() })
+    code.push(if behind { Inst.SwitchBack { table: table.to_u32() } } else { Inst.Switch { table: table.to_u32() } })
     for _ in 0..SWITCH_SIZE { tables.push(NONE) }
     let arms = Vec.new<u32>()
     let exits = Vec.new<u32>()
     let firsts = Vec.new<First>()
     for i in off..(off + len) {
-        let f = first_of(t, sets, t.kids[i])
+        let f = if behind { last_of(t, sets, t.kids[i]) } else { first_of(t, sets, t.kids[i]) }
         firsts.push(if f.open { first_all() } else { f })
         arms.push(here(code))
-        emit_node(mut code, mut tables, mut sets, mut b, t, t.kids[i])?
+        if behind { emit_behind_arm(mut code, mut tables, mut sets, mut b, t, t.kids[i])? } else { emit_node(mut code, mut tables, mut sets, mut b, t, t.kids[i])? }
         exits.push(emit(mut code, Inst.Fail))
     }
     let none = emit(mut code, Inst.Fail)

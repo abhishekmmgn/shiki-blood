@@ -7,6 +7,9 @@ priv struct Reader { at: u64, fold: bool, dot_all: bool, extended: bool, depth: 
 
 priv const MAX_DEPTH: u64 = 200
 
+/// Quantifiers that may follow each other, as in `a{2}{3}*`.
+priv const MAX_STACKED: u64 = 20
+
 priv fn bad(r: Reader, why: str) -> BadPattern { BadPattern { at: r.at, why: why.clone() } }
 
 /// Parse a whole pattern.
@@ -111,11 +114,14 @@ priv fn read_options(src: [u8], mut r: Reader) fails { BadPattern } {
 /// Apply every quantifier that follows `atom`.
 priv fn parse_repeats(src: [u8], mut r: Reader, mut t: Ast, atom: u32) -> u32 fails { BadPattern } {
     let node = atom
+    let stacked: u64 = 0
     while r.at < src.len() {
+        if r.extended && skip_extended(src, mut r) { continue }
         let c = src[r.at]
         let min: u32 = 0
         let max: u32 = INF
         let braces = false
+        let exact = false
         if c == '*' {
             r.at += 1
         } else if c == '+' {
@@ -125,7 +131,12 @@ priv fn parse_repeats(src: [u8], mut r: Reader, mut t: Ast, atom: u32) -> u32 fa
             max = 1
             r.at += 1
         } else if c == '{' {
+            let from = r.at
             let .Some(b) = read_braces(src, mut r) else { return node }
+            exact = true
+            for x in src[from..r.at] {
+                if x == ',' { exact = false }
+            }
             min = b.min
             max = b.max
             braces = true
@@ -135,13 +146,22 @@ priv fn parse_repeats(src: [u8], mut r: Reader, mut t: Ast, atom: u32) -> u32 fa
         let mode = GREEDY
         if peek(src, r, 0) == '?' {
             r.at += 1
-            if braces && min == max { min = 0 } else { mode = LAZY }
+            if exact {
+                // `a{2}?` is `(?:a{2})?`, not a lazy repeat.
+                node = ast_add(mut t, Node.Rep { kid: node, min, max, mode })
+                min = 0
+                max = 1
+            } else {
+                mode = LAZY
+            }
         } else if peek(src, r, 0) == '+' && !braces {
             // `{n,m}+` is a repeat of a repeat in this syntax, not a possessive one.
             r.at += 1
             mode = POSSESSIVE
         }
         if min > max { fail bad(r, "repeat bounds out of order") }
+        stacked += 1
+        if stacked > MAX_STACKED { fail bad(r, "too many repeats of repeats") }
         node = ast_add(mut t, Node.Rep { kid: node, min, max, mode })
     }
     node
@@ -206,11 +226,19 @@ priv fn class_node(mut t: Ast, mut sets: Sets, table: Table, neg: bool) -> u32 {
 
 priv fn hex_node(mut t: Ast, mut sets: Sets, neg: bool) -> u32 {
     let d = draft_new()
-    draft_hex(mut d)
+    draft_hex(mut d, false)
     ast_add(mut t, Node.One { set: sets_add(mut sets, d, neg, NONE) })
 }
 
-priv fn draft_hex(mut d: Draft) {
+/// Hexadecimal digits, or with `neg` everything else.
+priv fn draft_hex(mut d: Draft, neg: bool) {
+    if neg {
+        draft_range(mut d, 0, 47)
+        draft_range(mut d, 58, 64)
+        draft_range(mut d, 71, 96)
+        draft_range(mut d, 103, 0x10FFFF)
+        return
+    }
     draft_range(mut d, 48, 57)
     draft_range(mut d, 65, 70)
     draft_range(mut d, 97, 102)
@@ -324,9 +352,14 @@ priv fn read_name(src: [u8], mut r: Reader) -> str fails { BadPattern } {
 
 /// Group number for a name or a decimal number.
 priv fn group_number(t: Ast, r: Reader, name: str) -> u32 fails { BadPattern } {
+    let found: Option<u32> = .None
     for n in t.names {
-        if n.text == name { return n.n }
+        if n.text != name { continue }
+        if found.is_some() { fail bad(r, "reference to a name that several groups have") }
+        found = .Some(n.n)
     }
+    if found is .Some(n) { return n }
     let n = std.num.parse_u64(name) catch { _ => fail bad(r, "unknown group") }
+    if n == 0 || n > 10_000 { fail bad(r, "unknown group") }
     n.to_u32()
 }
