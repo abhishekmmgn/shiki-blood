@@ -1,0 +1,202 @@
+namespace render
+
+// Compares the writers with the reference Shiki build. testdata/gen.mjs writes the expected values.
+
+priv fn load_cases() -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let path = "pkg/render/testdata/cases.json"
+    if !std.sys.Fs.exists(path)? { path = "testdata/cases.json" }
+    std.json.Value.parse_bytes(std.sys.Fs.read(path)?)?
+}
+
+priv fn member(v: std.json.Value, key: str) -> view std.json.Value from { v } {
+    match v.get_view(key) {
+        .Some(found) => found,
+        .None => v,
+    }
+}
+
+priv fn item(v: std.json.Value, i: u64) -> view std.json.Value from { v } {
+    match v.at_view(i) {
+        .Some(found) => found,
+        .None => v,
+    }
+}
+
+priv fn text(v: std.json.Value) -> str {
+    v.as_str() ?? "<not a string>"
+}
+
+priv fn number(v: std.json.Value) -> u64 {
+    v.as_u64() ?? std.u64.MAX
+}
+
+priv fn boolean(v: std.json.Value) -> bool {
+    v.as_bool() ?? false
+}
+
+priv fn case_theme(data: std.json.Value, name: str) -> Theme fails { std.json.Bad } {
+    let json = text(member(member(data, "themes"), name))
+    theme_from_json(json)?
+}
+
+priv fn case_lines(src: str, tokens: std.json.Value, plain: bool) -> Vec<Line> {
+    let lines = split_lines(src)
+    if plain { return lines }
+    assert lines.len() == tokens.len()
+    for i in 0..lines.len() {
+        let row = item(tokens, i)
+        for k in 0..row.len() {
+            let t = item(row, k)
+            lines[i].tokens.push(textmate.LineToken {
+                lo: number(item(t, 0)).to_u32(),
+                hi: number(item(t, 1)).to_u32(),
+                meta: number(item(t, 2)).to_u32(),
+            })
+        }
+    }
+    lines
+}
+
+priv fn string_list(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..v.len() { out.push(text(item(v, i))) }
+    out
+}
+
+test "HTML and ANSI match the reference" {
+    provide { std.sys.Host } {
+        let data = load_cases()?
+        let cases = member(data, "cases")
+        assert cases.len() > 200
+        let wrong: Vec<str> = []
+        for i in 0..cases.len() {
+            let c = item(cases, i)
+            let theme = case_theme(data, text(member(c, "theme")))?
+            let code = text(member(c, "code"))
+            let plain = boolean(member(c, "plain"))
+            let colors = string_list(member(c, "colors"))
+            let lines = case_lines(code, member(c, "lines"), plain)
+            let html = std.bytes.Bytes.new()
+            let ansi = std.bytes.Bytes.new()
+            let html_styles = HtmlStyles.new(theme, colors)
+            let ansi_styles = AnsiStyles.new(theme, colors)
+            if plain {
+                write_plain_html(mut html, code, lines, html_styles)
+                write_plain_ansi(mut ansi, code, lines, ansi_styles)
+            } else {
+                write_html(mut html, code, lines, html_styles)
+                write_ansi(mut ansi, code, lines, ansi_styles)
+            }
+            if (html.to_str() ?? "") != text(member(c, "html")) { wrong.push("html: ${text(member(c, "name"))}") }
+            if (ansi.to_str() ?? "") != text(member(c, "ansi")) { wrong.push("ansi: ${text(member(c, "name"))}") }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}
+
+test "themes normalise as the reference does" {
+    provide { std.sys.Host } {
+        let data = load_cases()?
+        let expected = member(data, "normalized")
+        assert expected.len() > 5
+        for i in 0..expected.len() {
+            let e = item(expected, i)
+            let theme = case_theme(data, text(member(e, "theme")))?
+            assert theme.name == text(member(e, "name"))
+            assert theme.dark == boolean(member(e, "dark"))
+            assert theme.fg == text(member(e, "fg"))
+            assert theme.bg == text(member(e, "bg"))
+            let settings = member(e, "settings")
+            assert theme.settings.len() == settings.len()
+            for k in 0..settings.len() {
+                let s = item(settings, k)
+                let scopes = std.text.join(string_list(member(s, "scopes")), "|")
+                assert std.text.join(theme.settings[k].scopes.clone(), "|") == scopes
+                assert theme.settings[k].scopes.len() == member(s, "scopes").len()
+                assert shown(theme.settings[k].font_style) == shown(member(s, "fontStyle").as_str())
+                assert shown(theme.settings[k].foreground) == shown(member(s, "foreground").as_str())
+                assert shown(theme.settings[k].background) == shown(member(s, "background").as_str())
+            }
+            let replacements = member(e, "replacements")
+            assert theme.replacements.len() == replacements.len()
+            for k in 0..replacements.len() {
+                let pair = item(replacements, k)
+                let key = text(item(pair, 0))
+                let value = text(item(pair, 1))
+                assert theme.replacements.any({ r => r.from == key && r.to == value })
+            }
+        }
+    }
+}
+
+priv fn shown(value: Option<str>) -> str {
+    match value {
+        .Some(s) => "some:$s",
+        .None => "none",
+    }
+}
+
+test "alpha blending and ansis colors match the reference" {
+    provide { std.sys.Host } {
+        let data = load_cases()?
+        let cases = member(data, "hex")
+        assert cases.len() > 6000
+        for i in 0..cases.len() {
+            let c = item(cases, i)
+            let color = text(item(c, 0))
+            let dark = boolean(item(c, 1))
+            assert hex_apply_alpha(color, dark) == text(item(c, 2))
+            // An empty color never reaches `ansis`: Shiki falls back to the theme's foreground.
+            if color != "" {
+                let theme = Theme { name: "", dark, fg: "", bg: "", settings: [], replacements: [] }
+                let styles = AnsiStyles.new(theme, [color.clone()])
+                let out = std.bytes.Bytes.new()
+                write_plain_ansi(mut out, "x", split_lines("x"), styles)
+                assert (out.to_str() ?? "") == "${text(item(c, 3))}x\x1b[39m\n"
+            }
+        }
+    }
+}
+
+test "numbers print in base 16 as JavaScript prints them" {
+    provide { std.sys.Host } {
+        let data = load_cases()?
+        let cases = member(data, "numbers")
+        assert cases.len() > 2000
+        for i in 0..cases.len() {
+            let c = item(cases, i)
+            let bits = std.num.parse_u64(text(item(c, 0)))?
+            assert js_to_hex(std.f64.from_bits(bits)) == text(item(c, 1))
+        }
+    }
+}
+
+test "options parse as the reference CLI parses them" {
+    provide { std.sys.Host } {
+        let data = load_cases()?
+        let cases = member(data, "cli")
+        assert cases.len() > 3000
+        let wrong: Vec<str> = []
+        for i in 0..cases.len() {
+            let c = item(cases, i)
+            let args = string_list(item(c, 0))
+            let e = item(c, 1)
+            let got = parse_cli(args)
+            let theme = member(e, "theme").as_str()
+            let flags = member(e, "flags")
+            // A repeated theme fails in the original whatever its values are.
+            let same = (theme.is_none() || got.theme == text(member(e, "theme")))
+                && shown(got.lang) == shown(member(e, "lang").as_str())
+                && got.html == boolean(member(e, "html"))
+                && got.list_themes == boolean(item(flags, 0))
+                && got.list_langs == boolean(item(flags, 1))
+                && got.help == boolean(item(flags, 2))
+                && got.version == boolean(item(flags, 3))
+                && std.text.join(got.files, "\x1f") == std.text.join(string_list(member(e, "files")), "\x1f")
+                && got.files.len() == member(e, "files").len()
+                && shown(got.bad_value) == shown(member(e, "bad").as_str())
+            if !same && wrong.len() < 10 { wrong.push(std.text.join(args, " ")) }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}

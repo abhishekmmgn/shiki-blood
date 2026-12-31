@@ -1,0 +1,203 @@
+namespace render
+
+/// The HTML that depends only on the theme and its color map, built once and reused.
+pub struct HtmlStyles {
+    priv head: std.bytes.Bytes
+    // Opening `span` tags, at `color_index * 16 + font_style`.
+    priv tags: Vec<std.bytes.Bytes>
+    priv colors: u64
+}
+
+/// Builds the opening tags for a theme. `colors` is the tokenizer's color map.
+pub fn HtmlStyles.new(theme: Theme, colors: [str]) -> HtmlStyles {
+    let head = std.bytes.Bytes.new()
+    head.push_str("<pre class=\"shiki ")
+    push_attr(mut head, theme.name)
+    head.push_str("\" style=\"")
+    // Not replaced: for a theme given by name, as the CLI gives it, Shiki resolves no
+    // `colorReplacements` for `fg` and `bg`, only for token colors.
+    push_attr(mut head, "background-color:${theme.bg};color:${theme.fg}")
+    head.push_str("\" tabindex=\"0\"><code>")
+    let count = std.num.max<u64>(colors.len(), 1)
+    let tags: Vec<std.bytes.Bytes> = Vec.with_capacity<std.bytes.Bytes>(count * 16)
+    for c in 0..count {
+        let color = theme.token_color(colors, c)
+        for font_style in 0..16u64 {
+            tags.push(span_tag(color, font_style.to_u32()))
+        }
+    }
+    HtmlStyles { head, tags, colors: count }
+}
+
+/// Appends `codeToHtml`'s output for tokenized lines.
+pub fn write_html(mut out: std.bytes.Bytes, src: [u8], lines: [Line], styles: HtmlStyles) {
+    out.push_bytes(styles.head.view_of())
+    // The next byte of the source that needs escaping, so clean text is copied without a scan.
+    let special = std.bytes.find_byte2(src, 0, src.len(), '&', '<')
+    for i in 0..lines.len() {
+        if i > 0 { out.push_byte('\n') }
+        out.push_str("<span class=\"line\">")
+        write_line(mut out, src, lines[i], styles, mut special)
+        out.push_str("</span>")
+    }
+    out.push_str("</code></pre>")
+}
+
+/// Appends `codeToHtml`'s output for a plain-text language: one unstyled span per line.
+/// Any tokens in `lines` are ignored.
+pub fn write_plain_html(mut out: std.bytes.Bytes, src: [u8], lines: [Line], styles: HtmlStyles) {
+    out.push_bytes(styles.head.view_of())
+    let special = std.bytes.find_byte2(src, 0, src.len(), '&', '<')
+    for i in 0..lines.len() {
+        if i > 0 { out.push_byte('\n') }
+        out.push_str("<span class=\"line\"><span>")
+        let lo = lines[i].lo.to_u64()
+        push_text(mut out, src, lo, lines[i].hi.to_u64(), mut special)
+        out.push_str("</span></span>")
+    }
+    out.push_str("</code></pre>")
+}
+
+// Merges whitespace-only tokens into the next token, as `mergeWhitespaceTokens` does.
+priv fn write_line(
+    mut out: std.bytes.Bytes,
+    src: [u8],
+    line: Line,
+    styles: HtmlStyles,
+    mut special: u64,
+) {
+    let start = line.lo.to_u64()
+    let length = line.hi.to_u64() - start
+    let count = line.tokens.len()
+    let last = count
+    while last > 0 && line.tokens[last - 1].hi <= line.tokens[last - 1].lo { last -= 1 }
+    let carrying = false
+    let carry: u64 = 0
+    for i in 0..last {
+        let token = line.tokens[i]
+        if token.hi <= token.lo { continue }
+        let lo = start + std.num.min<u64>(token.lo.to_u64(), length)
+        let hi = start + std.num.min<u64>(token.hi.to_u64(), length)
+        let font_style = token.font_style()
+        // Underlined and struck-through tokens never merge, so no line is drawn under the spaces.
+        let plain = (font_style & 12u32) == 0u32
+        if plain && i + 1 < last && is_whitespace_only(src, lo, hi) {
+            if !carrying {
+                carrying = true
+                carry = lo
+            }
+            continue
+        }
+        let from = lo
+        if carrying {
+            if plain {
+                from = carry
+            } else {
+                out.push_str("<span>")
+                push_text(mut out, src, carry, lo, mut special)
+                out.push_str("</span>")
+            }
+            carrying = false
+        }
+        let color = token.foreground().to_u64()
+        let color_index = if color < styles.colors { color } else { 0 }
+        out.push_bytes(styles.tags[color_index * 16 + font_style.to_u64()].view_of())
+        push_text(mut out, src, from, hi, mut special)
+        out.push_str("</span>")
+    }
+}
+
+// Escapes `&` and `<` only, as `hast-util-to-html` does for text.
+priv fn push_text(mut out: std.bytes.Bytes, src: [u8], from: u64, to: u64, mut special: u64) {
+    if special >= to {
+        out.push_bytes(src[from..to])
+        return
+    }
+    if special < from {
+        special = std.bytes.find_byte2(src, from, src.len(), '&', '<')
+    }
+    let at = from
+    while special < to {
+        out.push_bytes(src[at..special])
+        out.push_str(if src[special] == '&' { "&#x26;" } else { "&#x3C;" })
+        at = special + 1
+        special = std.bytes.find_byte2(src, at, src.len(), '&', '<')
+    }
+    out.push_bytes(src[at..to])
+}
+
+// Escapes a double-quoted attribute value.
+priv fn push_attr(mut out: std.bytes.Bytes, value: str) {
+    let bytes: [u8] = value
+    for b in bytes {
+        match b {
+            '"' => out.push_str("&#x22;"),
+            '&' => out.push_str("&#x26;"),
+            '\'' => out.push_str("&#x27;"),
+            '`' => out.push_str("&#x60;"),
+            0 => out.push_str("&#x0;"),
+            _ => out.push_byte(b),
+        }
+    }
+}
+
+priv fn add_property(mut style: str, property: str) {
+    if style.len() > 0 { style.push(";") }
+    style.push(property)
+}
+
+priv fn span_tag(color: str, font_style: u32) -> std.bytes.Bytes {
+    let style = ""
+    if color.len() > 0 { add_property(mut style, "color:$color") }
+    if (font_style & 1u32) != 0u32 { add_property(mut style, "font-style:italic") }
+    if (font_style & 2u32) != 0u32 { add_property(mut style, "font-weight:bold") }
+    let underline = (font_style & 4u32) != 0u32
+    let strike = (font_style & 8u32) != 0u32
+    if underline && strike {
+        add_property(mut style, "text-decoration:underline line-through")
+    } else if underline {
+        add_property(mut style, "text-decoration:underline")
+    } else if strike {
+        add_property(mut style, "text-decoration:line-through")
+    }
+    let tag = std.bytes.Bytes.new()
+    if style.len() == 0 {
+        tag.push_str("<span>")
+    } else {
+        tag.push_str("<span style=\"")
+        push_attr(mut tag, style)
+        tag.push_str("\">")
+    }
+    tag
+}
+
+// JavaScript's idea of whitespace, over UTF-8. An empty range is not whitespace.
+priv fn is_whitespace_only(src: [u8], lo: u64, hi: u64) -> bool {
+    let at = lo
+    while at < hi {
+        let b = src[at]
+        if b == ' ' || (b >= 9 && b <= 13) {
+            at += 1
+            continue
+        }
+        let size = wide_space_len(src[at..hi])
+        if size == 0 { return false }
+        at += size
+    }
+    lo < hi
+}
+
+// The length of the non-ASCII space at the start of `s`, or 0.
+priv fn wide_space_len(s: [u8]) -> u64 {
+    if s.len() >= 2 && s[0] == 0xC2 && s[1] == 0xA0 { return 2 }
+    if s.len() < 3 { return 0 }
+    let a = s[0]
+    let b = s[1]
+    let c = s[2]
+    let found = (a == 0xE1 && b == 0x9A && c == 0x80)
+        || (a == 0xE2 && b == 0x80 && ((c >= 0x80 && c <= 0x8A) || c == 0xA8 || c == 0xA9 || c == 0xAF))
+        || (a == 0xE2 && b == 0x81 && c == 0x9F)
+        || (a == 0xE3 && b == 0x80 && c == 0x80)
+        || (a == 0xEF && b == 0xBB && c == 0xBF)
+    if found { 3 } else { 0 }
+}

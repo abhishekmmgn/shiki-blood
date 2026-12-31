@@ -1,0 +1,36 @@
+namespace render
+
+test "lines split at LF and drop the CR before it" {
+    let lines = split_lines("a\r\nb\n\nc\r")
+    assert lines.len() == 4
+    assert lines[0].lo == 0u32 && lines[0].hi == 1u32
+    assert lines[1].lo == 3u32 && lines[1].hi == 4u32
+    assert lines[2].lo == 5u32 && lines[2].hi == 5u32
+    assert lines[3].lo == 6u32 && lines[3].hi == 8u32
+}
+
+test "empty input is one empty line, and a final LF adds one" {
+    assert split_lines("").len() == 1
+    assert split_lines("a\n").len() == 2
+}
+
+test "plain languages" {
+    assert is_plain_lang("text")
+    assert is_plain_lang("")
+    assert !is_plain_lang("typescript")
+}
+
+test "writing tokens allocates nothing once the output has room" {
+    let theme = theme_from_json("{\"name\":\"t\"}")?
+    let colors: Vec<str> = ["", "#111111"]
+    let src = "a & b\n"
+    let lines = split_lines(src)
+    lines[0].tokens.push(textmate.LineToken { lo: 0u32, hi: 5u32, meta: 1u32 << 15u32 })
+    let html_styles = HtmlStyles.new(theme, colors)
+    let ansi_styles = AnsiStyles.new(theme, colors)
+    let out = std.bytes.Bytes.with_capacity(4096)
+    let before = std.perf.heap_allocs()
+    write_html(mut out, src, lines, html_styles)
+    write_ansi(mut out, src, lines, ansi_styles)
+    assert std.perf.heap_allocs() == before
+}
