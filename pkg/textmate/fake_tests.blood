@@ -1,0 +1,135 @@
+/// A toy matcher for tests, mirrored by the JavaScript one the expected values come from: literal bytes,
+/// `\x` escapes, `\w+`, `\A`, `\G`, `$`, and groups with an optional `?`.
+namespace textmate
+
+struct FakeMatcher {
+    sources: Vec<str> = []
+    scanners: Vec<Vec<u32>> = []
+}
+
+/// The index of the `)` closing the `(` at `i`.
+priv fn fake_closing(p: [u8], from: u64) -> u64 {
+    let depth: u64 = 0
+    let i = from
+    while i < p.len() {
+        if p[i] == '\\' {
+            i += 1
+        } else if p[i] == '(' {
+            depth += 1
+        } else if p[i] == ')' {
+            depth -= 1
+            if depth == 0u64 { return i }
+        }
+        i += 1
+    }
+    p.len()
+}
+
+priv fn fake_group(p: [u8], at: u64) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i <= at && i < p.len() {
+        if p[i] == '\\' {
+            i += 1
+        } else if p[i] == '(' {
+            n += 1
+        }
+        i += 1
+    }
+    n
+}
+
+@derive(Copy)
+struct FakeAt { pos: u64, start: u64, allow_a: bool, allow_g: bool }
+
+/// Match `p[from..to]` at `at.pos`; returns the end position.
+priv fn fake_seq(p: [u8], from: u64, to: u64, line: [u8], at: FakeAt, mut caps: Vec<onig.Span>) -> Option<u64> {
+    let pos = at.pos
+    let i = from
+    while i < to {
+        let c = p[i]
+        if c == '\\' {
+            i += 1
+            let n = p[i]
+            if n == 'A' {
+                if !(at.allow_a && pos == 0u64) { return .None }
+            } else if n == 'G' {
+                if !(at.allow_g && pos == at.start) { return .None }
+            } else if n == 'w' {
+                if i + 1u64 < p.len() && p[i + 1u64] == '+' { i += 1 }
+                if pos >= line.len() || !is_word(line[pos]) { return .None }
+                while pos < line.len() && is_word(line[pos]) { pos += 1 }
+            } else {
+                if pos >= line.len() || line[pos] != n { return .None }
+                pos += 1
+            }
+        } else if c == '$' {
+            if !(pos == line.len() || (pos + 1u64 == line.len() && line[pos] == '\n')) { return .None }
+        } else if c == '(' {
+            let close = fake_closing(p, i)
+            let optional = close + 1u64 < p.len() && p[close + 1u64] == '?'
+            let group = fake_group(p, i)
+            if fake_seq(p, i + 1u64, close, line, FakeAt { pos, ..at }, mut caps) is .Some(end) {
+                caps[group] = onig.Span { lo: pos.to_u32(), hi: end.to_u32() }
+                pos = end
+            } else if !optional {
+                return .None
+            }
+            i = if optional { close + 1u64 } else { close }
+        } else {
+            if pos >= line.len() || line[pos] != c { return .None }
+            pos += 1
+        }
+        i += 1
+    }
+    .Some(pos)
+}
+
+impl Matcher for FakeMatcher {
+    fn intern(mut m: FakeMatcher, source: str) -> u32 fails { onig.BadPattern } {
+        if source == "!bad" { fail onig.BadPattern { at: 0u64, why: "refused" } }
+        for i in 0..m.sources.len() {
+            if m.sources[i] == source { return i.to_u32() }
+        }
+        m.sources.push(source.clone())
+        (m.sources.len() - 1u64).to_u32()
+    }
+
+    fn scanner(mut m: FakeMatcher, move ids: Vec<u32>) -> u32 {
+        m.scanners.push(move ids)
+        (m.scanners.len() - 1u64).to_u32()
+    }
+
+    fn find(mut m: FakeMatcher, scanner: u32, line: [u8], line_id: u64, start: u64, allow_a: bool, allow_g: bool, mut caps: Vec<onig.Span>) -> Option<u64> {
+        for pos in start..=line.len() {
+            for i in 0..m.scanners[scanner].len() {
+                let source = m.sources[m.scanners[scanner][i]].clone()
+                let p: [u8] = source
+                caps.clear()
+                for _ in 0..=fake_group(p, p.len()) { caps.push(onig.Span { lo: onig.NONE, hi: onig.NONE }) }
+                if fake_seq(p, 0u64, p.len(), line, FakeAt { pos, start, allow_a, allow_g }, mut caps) is .Some(end) {
+                    caps[0u64] = onig.Span { lo: pos.to_u32(), hi: end.to_u32() }
+                    return .Some(i)
+                }
+            }
+        }
+        .None
+    }
+}
+
+/// Tokenize `lines` in order, one string of `lo-hi:metadata` per line.
+priv fn fake_render(mut r: Registry<FakeMatcher>, grammar: u64, lines: Vec<str>) -> Vec<str> fails { PatternError } {
+    let out: Vec<str> = []
+    let state = State.initial()
+    let tokens: Vec<LineToken> = []
+    for line in lines {
+        state = r.tokenize_line(grammar, line, state, mut tokens)?
+        let text = ""
+        for i in 0..tokens.len() {
+            if i > 0u64 { text.push(" ") }
+            text.push("${tokens[i].lo}-${tokens[i].hi}:${tokens[i].meta}")
+        }
+        out.push(move text)
+    }
+    out
+}
